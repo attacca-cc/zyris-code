@@ -53,7 +53,12 @@ impl Scroll {
         if self.stick {
             self.top = total.saturating_sub(height);
         } else {
-            self.top = self.top.min(total.saturating_sub(height));
+            let max_top = total.saturating_sub(height);
+            self.top = self.top.min(max_top);
+            // **Shrunk down to the bottom is at the bottom.** A card folding under a view
+            // scrolled up a notch left it there unstuck, and the answer then streamed in below
+            // the edge as if nothing were arriving.
+            self.stick = self.top >= max_top;
         }
     }
 
@@ -67,6 +72,19 @@ impl Scroll {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **Content that shrinks under a scrolled view down to its bottom follows again.**
+    #[test]
+    fn shrinking_to_the_bottom_sticks_again() {
+        let mut s = Scroll::new();
+        s.on_content(100, 10);
+        s.wheel(1, 100, 10);
+        assert!(!s.stick);
+        // A card folded: forty lines went away, and the view is at the end of what is left.
+        s.on_content(60, 10);
+        s.on_content(80, 10);
+        assert_eq!(s.window(80, 10), (70, 80), "the stream ran on below the edge");
+    }
 
     #[test]
     fn a_fresh_scroll_sticks_to_the_bottom() {

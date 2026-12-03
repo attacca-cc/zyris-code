@@ -276,8 +276,14 @@ fn affecting(item: &Item, folds: &Folds, running: bool) -> Affecting {
 /// **It is the last item, not merely the last card.** Once the agent has spoken, its answer stands
 /// after the card and the card is finished — reading "the last `Work` in the list" would keep the
 /// card it just closed open until a new one started.
+///
+/// **What stands after it without ending it is looked past**: a subagent's row and a line this
+/// app said itself (`/jobs`, a long error) land after the card while the agent is still working
+/// in it, and the card then read "Done", folded and stopped breathing mid-turn.
 fn live_card(items: &[Item], running: bool) -> Option<i64> {
-    match items.last() {
+    let last =
+        items.iter().rev().find(|i| !matches!(i, Item::Subagent { .. } | Item::System { .. }));
+    match last {
         Some(Item::Work { seq, .. }) if running => Some(*seq),
         _ => None,
     }
@@ -344,7 +350,7 @@ pub struct Cache {
     /// a width-only key kept the whole conversation in the old colours (dark text on a light
     /// background, 1.2:1) and the old words until each item happened to change.
     look: Option<(theme::Theme, crate::lang::Lang)>,
-    made: HashMap<i64, (Item, Affecting, Made)>,
+    made: HashMap<i64, (Item, Affecting, bool, Made)>,
     slots: Vec<Slot>,
     total: usize,
     cards: HashMap<usize, i64>,
@@ -534,16 +540,19 @@ impl Cache {
             // item, so the click handler reads it from here rather than recomputing the rule.
             let now = affecting(item, folds, turn.running);
             self.open.extend(now.iter().copied());
+            // **Whether it was running is part of what was drawn**: the head's words, its weight
+            // and its breath all read it. A card whose fold a person had set kept its running
+            // head — and went on breathing — after the turn ended, since nothing else changed.
             let fresh = match self.made.get(&seq) {
-                Some((was, had, _)) => was == item && *had == now,
+                Some((was, had, ran, _)) => was == item && *had == now && *ran == turn.running,
                 None => false,
             };
             if !fresh {
                 let made = make(item, width, folds, turn, lang);
-                self.made.insert(seq, (item.clone(), now, made));
+                self.made.insert(seq, (item.clone(), now, turn.running, made));
                 self.renders += 1;
             }
-            let made = &self.made[&seq].2;
+            let made = &self.made[&seq].3;
             let slot =
                 Slot { seq, begin: pos, lead_blank: !self.slots.is_empty(), len: made.lines.len() };
             pos = slot.end();
@@ -578,7 +587,7 @@ impl Cache {
             if slot.begin >= to {
                 break;
             }
-            let made = &self.made[&slot.seq].2;
+            let made = &self.made[&slot.seq].3;
             for i in slot.begin.max(from)..slot.end().min(to) {
                 let inner = i - slot.begin;
                 out.push(match (slot.lead_blank, inner) {
@@ -607,7 +616,7 @@ impl Cache {
             if slot.begin >= to {
                 break;
             }
-            let made = &self.made[&slot.seq].2;
+            let made = &self.made[&slot.seq].3;
             for i in slot.begin.max(from)..slot.end().min(to) {
                 let inner = i - slot.begin;
                 out.push(match (slot.lead_blank, inner) {
@@ -638,7 +647,7 @@ impl Cache {
             if slot.begin >= to {
                 break;
             }
-            let made = &self.made[&slot.seq].2;
+            let made = &self.made[&slot.seq].3;
             for i in slot.begin.max(from)..slot.end().min(to) {
                 let inner = i - slot.begin;
                 out.push(match (slot.lead_blank, inner) {
@@ -1870,6 +1879,38 @@ mod tests {
     /// **A finished stretch of working folds itself into one line.** What the agent said now
     /// stands outside the card, so nothing is taken away by folding it — and a turn that left its
     /// whole working out on screen buried the answer the person came back to read.
+    #[test]
+    fn a_row_landing_after_the_card_does_not_end_it() {
+        let after = |item: Item| live_card(&[work(), item], true);
+        assert_eq!(after(Item::System { seq: -5, text: "jobs".into() }), Some(1));
+        assert_eq!(
+            after(Item::Subagent {
+                seq: 9,
+                status: crate::event::SubagentStatus::Running,
+                summary: "looking".into()
+            }),
+            Some(1)
+        );
+        // The agent's own words do end it, and so does the turn.
+        assert_eq!(after(Item::Agent { seq: 9, text: "done".into() }), None);
+        assert_eq!(live_card(&[work()], false), None);
+    }
+
+    /// **A card somebody clicked still stops running when the turn does.** Its fold is theirs and
+    /// does not change, so nothing told the cache the head it had drawn was a running one.
+    #[test]
+    fn a_touched_card_is_redrawn_when_its_turn_ends() {
+        let item = work();
+        let folds = open_all(&item);
+        let mut cache = Cache::default();
+        let lang = crate::lang::Lang::Ko;
+        cache.layout(std::slice::from_ref(&item), 40, &folds, None, Turn { running: true }, lang);
+        assert!(!cache.breathing().is_empty(), "a running card breathes");
+        cache.layout(std::slice::from_ref(&item), 40, &folds, None, Turn { running: false }, lang);
+        assert!(cache.breathing().is_empty(), "it went on breathing after the turn ended");
+    }
+
+    /// The card stays the running one with a subagent's row or the app's own line after it.
     #[test]
     fn a_finished_run_folds_its_working_away() {
         let out = plain(&rows(&[work()], 40, &Folds::new(), crate::lang::Lang::Ko));
