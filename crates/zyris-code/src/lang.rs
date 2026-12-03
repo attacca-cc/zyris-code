@@ -1728,6 +1728,23 @@ impl Lang {
         }
     }
     /// Said while `/reconnect` is reattaching.
+    pub fn copied(self) -> &'static str {
+        self.pick("복사했습니다", "Copied")
+    }
+    /// `Ctrl+Shift+C` with no selection.
+    pub fn nothing_selected(self) -> &'static str {
+        self.pick(
+            "고른 글이 없습니다 ‒ 마우스로 끌어서 고르세요",
+            "Nothing selected ‒ drag to select",
+        )
+    }
+    /// `Ctrl+V` where the clipboard cannot be read from here: over SSH, or with no clipboard tool.
+    pub fn paste_not_read(self) -> &'static str {
+        self.pick(
+            "여기서는 클립보드를 읽을 수 없습니다 ‒ 터미널의 붙여넣기(Ctrl+Shift+V, 우클릭)를 쓰세요.",
+            "The clipboard cannot be read from here ‒ use the terminal's paste (Ctrl+Shift+V or right click).",
+        )
+    }
     /// Said **once** when a selection could not reach the system clipboard: this terminal was not
     /// found to read OSC 52 and no clipboard tool was found either. The highlight looks like a copy
     /// that worked, so without a word the paste into another window is where it is discovered.

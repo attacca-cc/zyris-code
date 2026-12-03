@@ -315,7 +315,8 @@ whose behaviour is worth explaining rather than listing.
 
 `Esc` stops a running turn — it is the only key that does, and the card it was
 cut in then reads `Stopped` rather than `Done`. `Ctrl+C` does not cancel:
-pressing it arms quitting, and the next press quits.
+pressing it arms quitting, and the next press quits. Over a selection it copies
+instead, as `Ctrl+Shift+C` always does, and `Ctrl+V` pastes the clipboard.
 **The second press arms quitting even while a turn is still running**, so a server that
 has stopped answering cannot trap you in the window.
 
