@@ -1088,6 +1088,8 @@ fn dragging_selects_text_and_the_selection_survives_the_release() {
     let (ox, oy) = s.view_origin;
     apply(&mut s, &Action::Press(ox, oy));
     apply(&mut s, &Action::DragTo(ox + 10, oy));
+    // The words are read by the frame after the motion, not on every sample of it.
+    let _ = dump(&mut s, 60, 12);
     let selected = s.selection.clone().expect("the selection was not taken");
     assert!(selected.contains("안녕"), "{selected:?}");
 
@@ -1169,9 +1171,11 @@ fn moving_after_release_does_not_grow_the_selection() {
     let (ox, oy) = s.view_origin;
     apply(&mut s, &Action::Press(ox, oy));
     apply(&mut s, &Action::DragTo(ox + 6, oy));
-    let before = s.selection.clone();
     apply(&mut s, &Action::Release);
+    let before = s.selection.clone();
+    assert!(before.is_some(), "the release took nothing");
     apply(&mut s, &Action::DragTo(ox + 20, oy));
+    let _ = dump(&mut s, 60, 12);
     assert_eq!(s.selection, before, "after releasing it must not grow");
 }
 
