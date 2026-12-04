@@ -110,10 +110,10 @@ fi
 # a terminal, `\r` returns nowhere and every redraw is another line. `[ -t 1 ]` asks about stdout,
 # where the rows go too — and it survives `curl … | sh`, which puts the pipe on stdin.
 if command -v curl >/dev/null 2>&1; then
-  fetch() { curl -fsSL "$1" -o "$2"; }
+  fetch() { ${replace:-} curl -fsSL "$1" -o "$2"; }
   headers() { curl -fsSLI "$1" 2>/dev/null; }
 elif command -v wget >/dev/null 2>&1; then
-  fetch() { wget -qO "$2" "$1"; }
+  fetch() { ${replace:-} wget -qO "$2" "$1"; }
   headers() { wget -q -S --spider "$1" 2>&1; }
 else
   die "neither curl nor wget is available"
@@ -140,7 +140,9 @@ show() {
   total=0
   [ -t 1 ] && total="$(size_of "$1")"
   [ "$total" -gt 0 ] || { fetch "$1" "$2"; return; }
-  fetch "$1" "$2" &
+  # **`exec`, so the process id is the download's.** A function sent to the background runs in a
+  # subshell with the download as its child, and stopping the subshell left the download running.
+  (replace=exec; fetch "$1" "$2") &
   pid=$!
   while kill -0 "$pid" 2>/dev/null; do
     got=0
@@ -149,10 +151,13 @@ show() {
     # A fraction of a second where `sleep` takes one, which is everywhere this runs but strict POSIX.
     sleep 0.2 2>/dev/null || sleep 1
   done
+  # Forgotten once reaped, so the trap never signals a process id that has been handed on.
   if wait "$pid"; then
+    pid=""
     draw "$total" "$total"
     printf '\n'
   else
+    pid=""
     printf '\n'
     return 1
   fi
@@ -161,7 +166,20 @@ show() {
 tmp="$(mktemp -d)"
 # However this ends, do not leave a directory behind.
 # A download left running in the background is stopped with it.
-trap 'kill ${pid:-} 2>/dev/null; rm -rf "$tmp"' EXIT INT TERM
+#
+# **Nothing in here may fail.** Under `set -e` a failing command in the trap ends the script with
+# its status, skipping the rest of the trap. A `kill` with no download running (the usual case)
+# turned every successful install into exit 1, which an update reports as "could not update", and
+# left the temporary directory behind.
+#
+# **A signal ends the script; the exit trap cleans up.** Trapped on INT itself, the cleanup ran and
+# the script carried on past an interrupted download. A background download ignores Ctrl+C in a
+# non-interactive shell, so it is stopped here rather than left to finish on its own.
+pid=""
+cleanup() { [ -z "$pid" ] || kill "$pid" 2>/dev/null || :; rm -rf "$tmp"; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 say ""
 printf '  %s%szyris-code%s %sinstaller%s\n' "$bold" "$cyan" "$reset" "$bold" "$reset"
