@@ -204,13 +204,21 @@ pub fn install_dir() -> Option<PathBuf> {
 /// **Brought back from the extended-length form.** On Windows `canonicalize` returns a `\\?\C:\…`
 /// path, and this directory is handed to the installer's PowerShell — where `Join-Path` cannot
 /// parse that prefix and fails with a null drive, which is exactly what broke self-update there.
+///
+/// **Kept means a `OnceLock`.** `install` asks for the directory before the installer runs, which
+/// fixes the answer here; `relaunch` asks again afterwards and must get that same answer, not a
+/// fresh read of a file that has since been renamed over (the restart that failed on Linux).
 fn exe_path() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let resolved = std::fs::canonicalize(&exe).unwrap_or(exe);
-    match resolved.to_str().and_then(strip_extended_prefix) {
-        Some(ordinary) => Some(PathBuf::from(ordinary)),
-        None => Some(resolved),
-    }
+    static EXE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    EXE.get_or_init(|| {
+        let exe = std::env::current_exe().ok()?;
+        let resolved = std::fs::canonicalize(&exe).unwrap_or(exe);
+        match resolved.to_str().and_then(strip_extended_prefix) {
+            Some(ordinary) => Some(PathBuf::from(ordinary)),
+            None => Some(resolved),
+        }
+    })
+    .clone()
 }
 
 /// Turn a Windows extended-length path (`\\?\C:\…`, or the UNC form `\\?\UNC\server\share`) into
@@ -312,16 +320,19 @@ pub fn installer_command(script: &Path, tag: &str, dir: &Path) -> (String, Vec<S
 /// Owns a downloaded installer and the private directory containing it.
 ///
 /// Dropping this value removes both, including when starting or running the installer fails.
+///
+/// **A path, not an open file.** Held open, the write handle on Windows makes PowerShell refuse the
+/// script ("used by another process"), and no self-update there got past its first line.
 #[doc(hidden)]
 pub struct StagedInstaller {
-    file: tempfile::NamedTempFile,
-    // Declared after `file` so Windows closes the open handle before removing the directory.
+    file: tempfile::TempPath,
+    // Declared after `file` so the file is removed before its directory.
     _directory: tempfile::TempDir,
 }
 
 impl StagedInstaller {
     pub fn path(&self) -> &Path {
-        self.file.path()
+        &self.file
     }
 }
 
@@ -342,7 +353,7 @@ pub fn stage_downloaded_installer(contents: &[u8]) -> anyhow::Result<StagedInsta
     file.write_all(contents)?;
     file.as_file().sync_all()?;
 
-    Ok(StagedInstaller { file, _directory: directory })
+    Ok(StagedInstaller { file: file.into_temp_path(), _directory: directory })
 }
 
 /// Fetches the release's installer and runs it, with its output going to this terminal.
@@ -436,7 +447,7 @@ pub async fn at_launch(policy: Policy) -> Option<String> {
     let found = tokio::select! {
         found = &mut check => found,
         () = tokio::time::sleep(Duration::from_secs(1)) => {
-            crate::cli::warn(lang::current().update_checking());
+            warn(Tone::Busy, lang::current().update_checking());
             check.await
         }
     };
@@ -464,15 +475,15 @@ pub async fn install_now() {
     // newer than itself, and it installs and restarts without end. `at_launch` is guarded the same
     // way; this is the arm somebody reaches by name.
     if std::env::var_os(RELAUNCH_MARK).is_some() {
-        crate::cli::say(&lang.update_now_on(env!("CARGO_PKG_VERSION")));
+        say(Tone::Good, &lang.update_now_on(env!("CARGO_PKG_VERSION")));
         return;
     }
     let Some(tag) = newest(ASK_TIMEOUT).await else {
-        crate::cli::warn(&lang.update_failed(lang.update_no_answer()));
+        warn(Tone::Bad, &lang.update_failed(lang.update_no_answer()));
         return;
     };
     if !is_newer(&tag, env!("CARGO_PKG_VERSION")) {
-        crate::cli::say(lang.update_current());
+        say(Tone::Good, lang.update_current());
         return;
     }
     let _ = carry_out(&tag).await;
@@ -484,21 +495,96 @@ pub async fn install_now() {
 /// terminal that went quiet right after a command is one somebody reaches for Ctrl+C in.
 async fn carry_out(tag: &str) -> anyhow::Result<()> {
     let lang = lang::current();
-    crate::cli::say(&lang.update_installing_from(env!("CARGO_PKG_VERSION"), tag));
+    crate::cli::say("");
+    say(Tone::Busy, &lang.update_installing_from(env!("CARGO_PKG_VERSION"), tag));
     if let Err(e) = install(tag).await {
-        crate::cli::warn(&lang.update_failed(&e.to_string()));
+        warn(Tone::Bad, &lang.update_failed(&e.to_string()));
         return Err(e);
     }
-    crate::cli::say(&lang.update_restarting(tag));
+    crate::cli::say("");
+    say(Tone::Again, &lang.update_restarting(tag));
+    crate::cli::say("");
     match relaunch(tag) {
         Ok(never) => match never {},
         Err(e) => {
             // Installed, but this process could not become the new one. Saying so is the whole
             // difference between "run it again" and a version number that never changes.
-            crate::cli::warn(&lang.update_installed_not_started(&e.to_string()));
+            warn(Tone::Note, &lang.update_installed_not_started(&e.to_string()));
             Err(e)
         }
     }
+}
+
+/// What a line of the update's own account is saying, which picks its mark and colour.
+///
+/// **The same marks and colours as the installers**, so the lines this process prints and the ones
+/// the installer prints between them read as one account rather than two programs talking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    Busy,
+    Good,
+    Bad,
+    Note,
+    Again,
+}
+
+impl Tone {
+    /// **ASCII on Windows**, as in `install.ps1`: half the fonts a Windows console ships with draw
+    /// `✓` as a box.
+    fn mark(self, windows: bool) -> &'static str {
+        match (self, windows) {
+            (Tone::Busy, false) => "↑",
+            (Tone::Good, false) => "✓",
+            (Tone::Bad, false) => "✗",
+            (Tone::Note, false) => "!",
+            (Tone::Again, false) => "↻",
+            (Tone::Busy | Tone::Again, true) => ">",
+            (Tone::Good, true) => "+",
+            (Tone::Bad, true) => "x",
+            (Tone::Note, true) => "!",
+        }
+    }
+
+    /// SGR colour: cyan, green, red, yellow — the installers' four.
+    fn colour(self) -> u8 {
+        match self {
+            Tone::Busy | Tone::Again => 36,
+            Tone::Good => 32,
+            Tone::Bad => 31,
+            Tone::Note => 33,
+        }
+    }
+}
+
+/// A marked line. **Pure**, so what it looks like can be checked without a terminal.
+fn marked(tone: Tone, text: &str, colour: bool, windows: bool) -> String {
+    let mark = tone.mark(windows);
+    if colour {
+        format!("  \x1b[1;{}m{mark}\x1b[0m \x1b[1m{text}\x1b[0m", tone.colour())
+    } else {
+        format!("  {mark} {text}")
+    }
+}
+
+/// Colour only for a terminal, never under `NO_COLOR`, and on Windows only once VT processing is
+/// on — before the screen nothing has turned it on, and without it the escapes print as `←[1m`.
+fn colour_for(terminal: bool) -> bool {
+    let wanted = terminal && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
+    #[cfg(windows)]
+    let wanted = wanted && crossterm::ansi_support::supports_ansi();
+    wanted
+}
+
+fn say(tone: Tone, text: &str) {
+    use std::io::IsTerminal;
+    let colour = colour_for(std::io::stdout().is_terminal());
+    crate::cli::say(&marked(tone, text, colour, cfg!(windows)));
+}
+
+fn warn(tone: Tone, text: &str) {
+    use std::io::IsTerminal;
+    let colour = colour_for(std::io::stderr().is_terminal());
+    crate::cli::warn(&marked(tone, text, colour, cfg!(windows)));
 }
 
 #[cfg(test)]
@@ -613,6 +699,20 @@ mod tests {
             Policy::Notify,
             "the default must not install a new version without being asked",
         );
+    }
+
+    /// **Colour is all or nothing.** A line for a pipe or under `NO_COLOR` carries no escape at
+    /// all, and Windows gets marks its console fonts can draw.
+    #[test]
+    fn an_update_line_is_marked_and_coloured_only_when_asked() {
+        assert_eq!(marked(Tone::Good, "Now on 1.0.0.", false, false), "  ✓ Now on 1.0.0.");
+        assert_eq!(marked(Tone::Good, "Now on 1.0.0.", false, true), "  + Now on 1.0.0.");
+        let painted = marked(Tone::Bad, "Could not update", true, false);
+        assert!(painted.starts_with("  \x1b[1;31m✗\x1b[0m "), "{painted:?}");
+        assert!(painted.ends_with("\x1b[0m"), "a colour leaked past the line: {painted:?}");
+        for tone in [Tone::Busy, Tone::Good, Tone::Bad, Tone::Note, Tone::Again] {
+            assert!(tone.mark(true).is_ascii(), "{tone:?} draws a box on a Windows console");
+        }
     }
 
     /// **The installer is handed an ordinary path, never the extended-length one.**

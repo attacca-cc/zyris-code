@@ -59,7 +59,16 @@ fn run_by(
     env: &[(&str, String)],
     patience: Duration,
 ) -> Option<std::process::Output> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_zyris-code"));
+    run_program(Path::new(env!("CARGO_BIN_EXE_zyris-code")), args, env, patience)
+}
+
+fn run_program(
+    program: &Path,
+    args: &[&str],
+    env: &[(&str, String)],
+    patience: Duration,
+) -> Option<std::process::Output> {
+    let mut command = Command::new(program);
     command.args(args);
     for (name, value) in env {
         command.env(name, value);
@@ -153,6 +162,73 @@ fn print_mode_never_updates() {
     assert!(!marker.exists(), "print mode installed a release on its way to answering");
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **The new version is started even though the file it was read from is gone.** `install.sh`
+/// renames the new binary over the running one, which unlinks the inode this process came from;
+/// asked for its own path after that, Linux answers `…/zyris-code (deleted)`, and starting that
+/// fails. The install had worked and the restart did not, which is what was reported.
+///
+/// Run from a copy, so the stand-in can replace it the way the real installer does without
+/// touching the binary the rest of the suite runs.
+#[cfg(unix)]
+#[test]
+fn an_update_that_replaces_the_running_binary_still_restarts() {
+    let dir = scratch("replaced");
+    let program = dir.join("zyris-code");
+    std::fs::copy(env!("CARGO_BIN_EXE_zyris-code"), &program).expect("could not copy the app");
+
+    let marker = dir.join("ran");
+    let script = dir.join("replacing-stand-in.sh");
+    // `$4` is the directory `--dir` names: a fresh file, renamed over the running one.
+    let text = format!(
+        "#!/bin/sh\nset -e\ncp \"$4/zyris-code\" \"$4/.new\"\nmv -f \"$4/.new\" \"$4/zyris-code\"\n\
+         printf '%s\\n' \"$2\" >> '{}'\n",
+        marker.display()
+    );
+    std::fs::write(&script, text).expect("could not write the stand-in installer");
+
+    let output = run_program(
+        &program,
+        &["--update"],
+        &[
+            ("ZYRIS_CODE_UPDATE_TAG", "v99.0.0".into()),
+            ("ZYRIS_CODE_UPDATE_SCRIPT", script.display().to_string()),
+            ("ZYRIS_CODE_LANG", "en".into()),
+            ("ZYRIS_CODE_LOG", dir.join("log").display().to_string()),
+        ],
+        PATIENCE,
+    )
+    .expect("`--update` never ended");
+
+    assert!(marker.exists(), "the stand-in installer never ran");
+    let said = String::from_utf8_lossy(&output.stdout);
+    let warned = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        said.contains("Now on"),
+        "the replaced binary was not started again:\nstdout:\n{said}\nstderr:\n{warned}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **The staged installer can be read by the program that runs it.** On Windows the staging
+/// file used to stay open for writing while PowerShell ran, and PowerShell, which opens a script
+/// sharing it only with readers, refused it: "the file is being used by another process". Every
+/// self-update failed before the installer's first line. Running it is what proves the handle is
+/// closed; checking that the file exists did not.
+#[test]
+fn a_staged_installer_can_be_run_while_it_is_staged() {
+    let staged = stage_downloaded_installer(b"exit 0\n").expect("could not stage an installer");
+    let mut command = if cfg!(windows) {
+        let mut c = Command::new("powershell");
+        c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]);
+        c
+    } else {
+        Command::new("sh")
+    };
+    let status = command.arg(staged.path()).status().expect("could not start the interpreter");
+    assert!(status.success(), "the staged installer could not be run: {status}");
 }
 
 #[test]
