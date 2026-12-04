@@ -56,7 +56,7 @@ note() { row "$yellow" "$m_warn" "$1" "$2"; }
 # A line under a row: an explanation dim, a command to type bold.
 hint() { printf '    %s%s%s\n' "$dim" "$*" "$reset"; }
 cmd() { printf '      %s%s%s\n' "$bold" "$*" "$reset"; }
-die() { printf '  %s%s error%s %s\n' "$red" "$m_err" "$err_reset" "$*" >&2; exit 1; }
+die() { printf '  %s%s %-10s%s %s\n' "$red" "$m_err" error "$err_reset" "$*" >&2; exit 1; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -101,34 +101,67 @@ fi
 # archive gets the bar: it is the one download here big enough for the wait to need explaining, and
 # a bar for a one-line checksum file is noise.
 #
-# **The bar is only drawn for somebody watching.** Written to something that is not a terminal,
-# curl prints a line per update — thousands of them in a build log. `[ -t 2 ]` asks whether stderr
-# is a terminal, which is also where the bar goes, and that is why it survives `curl … | sh`: the
-# script has the pipe on stdin, not on stderr.
+# **The bar is drawn here, not by curl or wget.** Theirs runs the width of the terminal with no
+# ends to it, and each tool draws a different one; this one is the same fixed `[####....]` the
+# Windows installer draws. The download runs in the background and the bar reads how much of the
+# file has arrived against the size the server announced.
+#
+# **Only for somebody watching**, and only when the size is known. Written to something that is not
+# a terminal, `\r` returns nowhere and every redraw is another line. `[ -t 1 ]` asks about stdout,
+# where the rows go too — and it survives `curl … | sh`, which puts the pipe on stdin.
 if command -v curl >/dev/null 2>&1; then
   fetch() { curl -fsSL "$1" -o "$2"; }
-  if [ -t 2 ]; then
-    show() { curl -#fSL "$1" -o "$2"; }
-  else
-    show() { fetch "$1" "$2"; }
-  fi
+  headers() { curl -fsSLI "$1" 2>/dev/null; }
 elif command -v wget >/dev/null 2>&1; then
   fetch() { wget -qO "$2" "$1"; }
-  # **Asked, not assumed.** `--show-progress` arrived in wget 1.16 and busybox's wget has never had
-  # it; passing it blind would turn a download into "unrecognized option" on the machines least
-  # likely to have a second way to get the file.
-  if [ -t 2 ] && wget --help 2>&1 | grep -q -- --show-progress; then
-    show() { wget -q --show-progress -O "$2" "$1"; }
-  else
-    show() { fetch "$1" "$2"; }
-  fi
+  headers() { wget -q -S --spider "$1" 2>&1; }
 else
   die "neither curl nor wget is available"
 fi
 
+# The size the server announces, after redirects; 0 when it says nothing usable.
+size_of() {
+  n="$(headers "$1" | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n }')"
+  case "$n" in '' | *[!0-9]*) echo 0 ;; *) echo "$n" ;; esac
+}
+
+# draw <bytes so far> <total>: `[####........]  42%   3.6 / 8.1 MB`, rewritten in place.
+draw() {
+  awk -v d="$1" -v t="$2" -v c="$cyan" -v g="$dim" -v r="$reset" 'BEGIN {
+    w = 28; p = int(d * 100 / t); if (p > 100) p = 100
+    f = int(p * w / 100); full = ""; rest = ""
+    for (i = 0; i < f; i++) full = full "#"
+    for (i = f; i < w; i++) rest = rest "."
+    printf "\r    [%s%s%s%s%s%s] %3d%%  %5.1f / %.1f MB", c, full, r, g, rest, r, p, d / 1048576, t / 1048576
+  }'
+}
+
+show() {
+  total=0
+  [ -t 1 ] && total="$(size_of "$1")"
+  [ "$total" -gt 0 ] || { fetch "$1" "$2"; return; }
+  fetch "$1" "$2" &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    got=0
+    [ -f "$2" ] && got="$(wc -c < "$2")"
+    draw "$got" "$total"
+    # A fraction of a second where `sleep` takes one, which is everywhere this runs but strict POSIX.
+    sleep 0.2 2>/dev/null || sleep 1
+  done
+  if wait "$pid"; then
+    draw "$total" "$total"
+    printf '\n'
+  else
+    printf '\n'
+    return 1
+  fi
+}
+
 tmp="$(mktemp -d)"
 # However this ends, do not leave a directory behind.
-trap 'rm -rf "$tmp"' EXIT INT TERM
+# A download left running in the background is stopped with it.
+trap 'kill ${pid:-} 2>/dev/null; rm -rf "$tmp"' EXIT INT TERM
 
 say ""
 printf '  %s%szyris-code%s %sinstaller%s\n' "$bold" "$cyan" "$reset" "$bold" "$reset"
