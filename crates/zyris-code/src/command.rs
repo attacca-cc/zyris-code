@@ -288,18 +288,9 @@ fn plugin_action(arg: &str) -> Plugin {
     }
 }
 
-/// Accepts both the Korean names shown on screen and the English ones — the screen is
-/// Korean, but which one is familiar varies from person to person.
+/// The three names, in any case. They are not translated, so there is nothing else to accept.
 fn mode_named(s: &str) -> Option<Mode> {
-    match s {
-        // **Both Korean names are accepted** — `일반` is what the screen shows now,
-        // `기본` is what it used to show and still feels natural to type.
-        "일반" | "기본" | "normal" | "default" => Some(Mode::Normal),
-        "계획" | "plan" => Some(Mode::Plan),
-        "일" | "work" => Some(Mode::Work),
-        "작업" | "잡" | "job" => Some(Mode::Job),
-        _ => None,
-    }
+    Mode::ALL.into_iter().find(|m| m.label().eq_ignore_ascii_case(s))
 }
 
 /// One slash command: what it's called, what else it answers to, and what it does.
@@ -599,22 +590,19 @@ mod tests {
         assert_eq!(parse("/mode"), Some(Command::Mode(None)));
     }
 
+    /// **The three names, in any case, and nothing else** — the Korean names went with the four
+    /// modes they named.
     #[test]
-    fn mode_takes_the_korean_names_shown_on_screen() {
-        assert_eq!(parse("/mode 일반"), Some(Command::Mode(Some(Mode::Normal))));
-        assert_eq!(parse("/mode 기본"), Some(Command::Mode(Some(Mode::Normal))));
-        assert_eq!(parse("/mode 계획"), Some(Command::Mode(Some(Mode::Plan))));
-        assert_eq!(parse("/mode 일"), Some(Command::Mode(Some(Mode::Work))));
-        assert_eq!(parse("/mode 작업"), Some(Command::Mode(Some(Mode::Job))));
-        assert_eq!(parse("/mode 잡"), Some(Command::Mode(Some(Mode::Job))));
-    }
-
-    /// English names are accepted too — the screen is Korean, but what's familiar varies from person to person.
-    #[test]
-    fn mode_also_takes_the_english_names() {
-        assert_eq!(parse("/mode plan"), Some(Command::Mode(Some(Mode::Plan))));
-        assert_eq!(parse("/mode job"), Some(Command::Mode(Some(Mode::Job))));
-        assert_eq!(parse("/mode normal"), Some(Command::Mode(Some(Mode::Normal))));
+    fn mode_takes_the_three_names() {
+        assert_eq!(parse("/mode work"), Some(Command::Mode(Some(Mode::Work))));
+        assert_eq!(parse("/mode Goal"), Some(Command::Mode(Some(Mode::Goal))));
+        assert_eq!(parse("/mode GHOST"), Some(Command::Mode(Some(Mode::Ghost))));
+        for gone in ["plan", "job", "normal", "일", "작업", "계획"] {
+            assert!(
+                !matches!(parse(&format!("/mode {gone}")), Some(Command::Mode(Some(_)))),
+                "{gone}"
+            );
+        }
     }
 
     /// **Silently ignoring an unknown mode name would leave the user thinking it didn't change.**
@@ -821,8 +809,8 @@ mod tests {
             Some(Command::Config(Some(ConfigAction::Lang(crate::lang::Lang::Ko))))
         );
         assert_eq!(
-            parse("/config mode 계획"),
-            Some(Command::Config(Some(ConfigAction::Mode(Some(Mode::Plan)))))
+            parse("/config mode goal"),
+            Some(Command::Config(Some(ConfigAction::Mode(Some(Mode::Goal)))))
         );
         assert_eq!(
             parse("/config mode off"),

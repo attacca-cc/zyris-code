@@ -579,12 +579,6 @@ pub struct State {
     /// input because answering it *is* the message, while a plan is decided by an ordinary message
     /// and the draft has to stay reachable to say what to change.
     pub plan: Option<crate::plan::Plan>,
-    /// Whether the plan this session is working to has been decided.
-    ///
-    /// **What the gate reads in plan mode.** Investigating and waiting on a decision are both times
-    /// when nothing should be written; once the person has decided, the agent is carrying out
-    /// something they agreed to and the fence would only be in the way (2026-08-18 user decision).
-    pub plan_decided: bool,
     /// The area the question screen occupies. Used to map a click to a row.
     pub ask_area: Option<ratatui::layout::Rect>,
     /// Which screen row the activity line was drawn on. Clicking it opens the todo list, and
@@ -845,7 +839,6 @@ impl Default for State {
             asking: None,
             dismissed_question: None,
             plan: None,
-            plan_decided: false,
             ask_area: None,
             activity_row: None,
             outbox: None,
@@ -1895,7 +1888,7 @@ pub fn on_key(state: &State, key: KeyEvent) -> Vec<Action> {
         // is how changes are asked for, so the two cannot both be "press Enter with words".
         //
         // **Only once it has been opened.** A plan is folded by default, so approving on the first
-        // Enter meant approving something unread (and lifting the plan-mode fence): while folded,
+        // Enter meant approving something unread: while folded,
         // Enter opens it instead.
         KeyCode::Enter if state.plan.is_some() && state.input.text.trim().is_empty() => {
             if state.plan.as_ref().is_some_and(|p| p.open) {
@@ -2105,8 +2098,7 @@ pub fn apply(state: &mut State, action: &Action) {
     //
     // **Only what reaches outward.** Typing, the editing keys and Shift+Tab are this screen's own
     // and stay — first enrolment sits here for as long as it takes to walk to a browser, and a
-    // mode picked in that time is meant to reach the gate
-    // (`a_mode_picked_before_connecting_still_reaches_the_gate`).
+    // mode picked in that time is the one the first message opens.
     //
     // **The first connection, not the current one.** Judging by `connected` would take the screen
     // away on every brief drop, and by then there is a conversation to read and scroll.
@@ -2381,12 +2373,9 @@ pub fn apply(state: &mut State, action: &Action) {
             }
             // **Sending is deciding.** There is no approve call in the protocol and there does not
             // need to be one: attacca reads the message that follows an open `submit_plan` as the
-            // decision. So the panel closes here, and the gate's fence comes down with it — the
-            // agent is now carrying out something the person agreed to. A revised plan arriving
-            // puts both back up (`apply_frame`).
-            if state.plan.take().is_some() {
-                state.plan_decided = true;
-            }
+            // decision. So the panel closes here; a revised plan arriving puts it back up
+            // (`apply_frame`).
+            state.plan = None;
             // **The words go up the moment they are submitted.** The only other source of
             // `Item::User` is the server's `chat_user`, so without this a person's own line is
             // missing for the whole round trip — and in 일/작업 mode the first message never
@@ -2903,10 +2892,9 @@ pub fn apply(state: &mut State, action: &Action) {
         }
         Action::PanelChoose => {
             if let Some(m) = state.panel.as_ref().and_then(|p| p.mode_pick) {
-                if m != state.mode {
-                    state.mode = m;
-                    // The same words `/mode <name>` uses — one mode change, one way to say it.
-                    let said = state.lang.mode_changed(m.label(state.lang));
+                // The same words `/mode <name>` uses — one mode change, one way to say it.
+                if change_mode(state, m) {
+                    let said = state.lang.mode_changed(m.label());
                     state.timeline.say(said);
                 }
             }
@@ -2993,7 +2981,9 @@ pub fn apply(state: &mut State, action: &Action) {
         // are at the project level, close it" — and back becomes plain close. This actually
         // happened.
         Action::PickBack => {}
-        Action::CycleMode => state.mode = state.mode.next(),
+        Action::CycleMode => {
+            change_mode(state, state.mode.next());
+        }
         // Recall. **A queued message comes first** — it is the only one still editable.
         Action::RecallOlder => {
             if let Some(text) = state.queued.pop() {
@@ -3091,17 +3081,7 @@ fn apply_frame(state: &mut State, frame: &Frame) {
                     if state.plan.as_ref().is_some_and(|p| p.seq == plan.seq) {
                         state.plan = None;
                     }
-                    // **A thread whose plan was agreed is working to it.** Leaving a thread takes
-                    // the decision down with it (`leave_session`), so coming back is where it is
-                    // read again — from the thread, which is where it was made. A newer plan still
-                    // waiting outranks it, and keeps the fence up.
-                    if state.plan.is_none() {
-                        state.plan_decided = true;
-                    }
                 } else if state.plan.as_ref().is_none_or(|p| p.seq < plan.seq) {
-                    // **A fresh plan is undecided again.** The agent revising and submitting anew is
-                    // how a plan mode loop goes round, and the gate has to close behind it.
-                    state.plan_decided = false;
                     state.plan = Some(crate::plan::Plan::new(plan));
                 }
             }
@@ -3739,9 +3719,10 @@ pub fn run_command(state: &mut State, text: &str) -> Option<crate::command::Comm
             state.panel = Some(crate::panel::mode(state.lang, state.mode, None));
         }
         Command::Mode(Some(mode)) => {
-            state.mode = *mode;
-            let said = state.lang.mode_changed(mode.label(state.lang));
-            state.timeline.say(said);
+            if change_mode(state, *mode) {
+                let said = state.lang.mode_changed(mode.label());
+                state.timeline.say(said);
+            }
         }
         Command::Cwd => {
             // **Say where this node is.** Its path is what the agent passes as `node_path`, and
@@ -3907,10 +3888,9 @@ fn status_info<'a>(state: &'a State, session: &'a Session) -> crate::lang::Statu
         session_id: session.id(),
         project: session.project(),
         agent: &state.agent,
-        mode: state.mode.label(state.lang),
+        mode: state.mode.label(),
         cwd: &state.cwd,
         usage: &state.usage,
-        pending: session.pending_open(),
     }
 }
 
@@ -5124,7 +5104,7 @@ async fn run_inner(
     let (tx, mut rx) = mpsc::unbounded_channel::<AppMsg>();
 
     bridge.attach(tx.clone());
-    bridge.sync(state.mode, &state.config, state.plan_decided);
+    bridge.sync(&state.config);
 
     // Off means the branch is simply never polled — the strip then shows the path alone.
     let git_every = crate::repo::poll_interval();
@@ -5272,18 +5252,12 @@ async fn run_inner(
                     return Ok(());
                 }
                 // **The gate has to hear about this loop's keys too.** First enrollment sits
-                // here for as long as it takes someone to walk to a browser, and Shift+Tab
-                // works the whole time — but `last_mode` is only seeded after this loop ends,
-                // so the main loop's edge check can never fire for a mode changed in here.
-                // The bottom bar would say one mode while the gate went on using another, and
-                // no later keypress would ever reconcile them.
-                //
-                // The main loop's full block also stages work/job sessions; there is nothing to
-                // stage yet, so carrying the decision material is the whole job here.
+                // here for as long as it takes someone to walk to a browser, and `/config` works
+                // the whole time.
                 if std::mem::take(&mut state.config_out) {
                     save_config(&state, &bridge.screen_config());
                 }
-                bridge.sync(state.mode, &state.config, state.plan_decided);
+                bridge.sync(&state.config);
                 // A gesture is drawn by the tick it is waiting for; everything else draws here,
                 // where it happened.
                 if !deferred {
@@ -5381,11 +5355,7 @@ async fn run_inner(
         }
     };
     // The skill list was decided by `tools::announce` and put on the bridge.
-    let mut session = Session::new(bridge.preamble());
-    // The previous value, held to see whether the mode **changed**. Looking at `state.mode`
-    // alone is true for as long as we stay in the mode, which revives the work/job staging
-    // on every message.
-    let mut last_mode = state.mode;
+    let mut session = Session::new();
 
     // If a question is still awaiting an answer, go into that session. If it was not
     // answered before quitting, the server is still waiting, and having to hunt for it by
@@ -5691,7 +5661,7 @@ async fn run_inner(
                     // nowhere else.
                     if std::mem::take(&mut state.config_out) {
                         save_config(&state, &bridge.screen_config());
-                        bridge.sync(state.mode, &state.config, state.plan_decided);
+                        bridge.sync(&state.config);
                     }
 
                     // **A manager key reaches the disk here.** `apply` only noted what was asked
@@ -5761,24 +5731,8 @@ async fn run_inner(
                         run_github_ask(&mut state, ask, &tx);
                     }
 
-                    // **Everything to do after a mode change is gathered here in one place.**
-                    // There are two ways in (Shift+Tab through `apply`, `/mode` through the
-                    // `finish_command` just above), and fixing them separately means one day
-                    // only one gets fixed — `/mode` really was failing to reach the gate.
-                    //
-                    // **It only runs on the edge.** Running for as long as we stay in the
-                    // mode would create one job per message in job mode, leaving no place to
-                    // answer a follow-up question.
-                    if state.mode != last_mode {
-                        last_mode = state.mode;
-                        bridge.sync(state.mode, &state.config, state.plan_decided);
-                        restage(&state, &mut session);
-                    }
-
                     // **What `apply` decided goes out, goes out here** — Enter, a question
-                    // card's answer, a plugin command's prompt (`State::outbox`). After the mode
-                    // edge above, so a message typed right after Shift+Tab opens what the new
-                    // mode asks for.
+                    // card's answer, a plugin command's prompt (`State::outbox`).
                     //
                     // **The screen is drawn before the wait.** The send is a round trip — up to
                     // `CALL_TIMEOUT`, and opening a session costs more — and until it returns the
@@ -6082,11 +6036,9 @@ async fn run_inner(
             }
         }
 
-        // **The gate hears what the screen decided, every time round, from one place.** The plan
-        // fence moves on a key (Enter approving) and on a frame (a revised plan), and the sync used
-        // to hang off a few other events only — so an approved plan stayed refused at the gate,
-        // and every write the agent then made to carry it out came back "nothing may be written
-        // yet". Two locks and a store; there is no edge worth tracking.
+        // **The gate hears what the screen decided, every time round, from one place.** The sync
+        // used to hang off a few events only, and a setting changed anywhere else never reached
+        // the gate. One lock and a store; there is no edge worth tracking.
         sync_gate(&bridge, &state);
 
         // **Asking for an update is leaving.** Nothing about installing belongs on this side: the
@@ -6118,10 +6070,10 @@ async fn run_inner(
     Ok(())
 }
 
-/// Carries the screen's decision material — mode, settings, whether the plan is agreed — to the
-/// gate the tools ask (`Bridge::decide`).
+/// Carries the screen's decision material — the settings — to the gate the tools ask
+/// (`Bridge::decide`).
 fn sync_gate(bridge: &crate::tools::bridge::Bridge, state: &State) {
-    bridge.sync(state.mode, &state.config, state.plan_decided);
+    bridge.sync(&state.config);
 }
 
 /// Gathers the shutdown signals sent from outside into one channel.
@@ -6544,8 +6496,7 @@ async fn pick(
 /// a surprise, and dropping them — which is what this did — lost them without a word.
 ///
 /// **The plan goes too.** It belongs to the thread that submitted it: left up, Enter on an empty
-/// draft sent the approval into the *next* thread, and an approval given in one lowered the plan
-/// fence for another. History replay puts a thread's own plan back (`apply_frame`).
+/// draft sent the approval into the *next* thread. History replay puts a thread's own plan back (`apply_frame`).
 fn leave_session(state: &mut State) {
     state.running = false;
     state.stopping = false;
@@ -6555,7 +6506,6 @@ fn leave_session(state: &mut State) {
         state.give_back(&held);
     }
     state.plan = None;
-    state.plan_decided = false;
     // **Whatever was loading was the thread being left.** Its history frame is tagged with that
     // thread and dropped as stale once the session moves, so nothing else would ever clear this,
     // and "Loading..." outranks everything else the activity line has to say.
@@ -6746,7 +6696,7 @@ async fn finish_command(
             // policy makes to the gate. Missing it is how a setting changes on screen and
             // nowhere else.
             crate::theme::set(state.config.theme.resolve());
-            bridge.sync(state.mode, &state.config, state.plan_decided);
+            bridge.sync(&state.config);
             if let crate::command::ConfigAction::Lang(lang) = action {
                 crate::lang::set(lang);
                 crate::lang::save(lang);
@@ -6767,7 +6717,7 @@ async fn finish_command(
                 state.lang = l;
             }
             crate::theme::set(state.config.theme.resolve());
-            bridge.sync(state.mode, &state.config, state.plan_decided);
+            bridge.sync(&state.config);
             state.panel = Some(crate::panel::config(state.lang, state.config));
         }
         Command::Changes => {
@@ -7878,6 +7828,23 @@ async fn flush_queue(
     }
 }
 
+/// Changes the mode, unless a conversation is already open. `true` when it changed.
+///
+/// **A conversation keeps the mode it started in** (user decision, 2026-12-05): the mode decides
+/// what the first message opens — a job, a thread, a ghost job — and once that exists, another
+/// mode would describe something that is not there. A new conversation can start in any.
+fn change_mode(state: &mut State, to: Mode) -> bool {
+    if to == state.mode {
+        return false;
+    }
+    if state.session_id.is_some() {
+        state.set_error(state.lang.mode_locked(state.mode.label()));
+        return false;
+    }
+    state.mode = to;
+    true
+}
+
 /// The mode `dir` rows along the `/mode` list, wrapping at both ends.
 ///
 /// The list on screen is `Mode::ALL` in order, so the step has to be that order — walking
@@ -7886,30 +7853,6 @@ fn step_mode(from: crate::mode::Mode, dir: i32) -> crate::mode::Mode {
     let all = crate::mode::Mode::ALL;
     let at = all.iter().position(|m| *m == from).unwrap_or(0);
     all[crate::panel::step(at, dir, all.len())]
-}
-
-/// Sets the session staging so the next message goes where the mode decided. **It only runs
-/// at the moment the mode changes.**
-///
-/// **With a conversation in progress, the mode does not hijack it.** Switching to work or job
-/// keeps the current session going, and a new work or job opens in a new thread — this used
-/// to stage the moment the mode changed, so the next message quietly opened a new session.
-/// That really was confusing. We tell the user "the current conversation is untouched".
-///
-/// The decision itself is `Mode::route()`'s; here we only carry it to the session and say so.
-/// **It says nothing.** Switching to 일/작업 used to push an explanation into the transcript,
-/// and a transcript entry is permanent — with no server events yet it landed at the very top of
-/// the screen and stayed there (2026-08-07 user decision to drop it). The bottom bar already
-/// names the mode in its own colour, and `/mode` with no argument spells out what each one does.
-fn restage(state: &State, session: &mut Session) {
-    let route = state.mode.route();
-    // With a session in hand, do not stage — `open_for`'s "no staging and an id means append"
-    // works as-is, so the next message goes to the current conversation.
-    if session.id().is_some() {
-        session.set_route(crate::mode::Route::Session);
-        return;
-    }
-    session.set_route(route);
 }
 
 /// Sends one message `apply` put in the outbox — or, when it could not go, gives it back
@@ -7932,6 +7875,9 @@ async fn deliver(
     if let Err(e) = send(api, session, agent_id, text, state.last_cursor, state.mode, tx).await {
         state.unsend(text, e.to_string());
     }
+    // **Level now, not on the next tick**: a Shift+Tab in between would change the mode of a
+    // conversation that already exists.
+    state.session_id = session.id().map(str::to_string);
 }
 
 /// Makes sure there is an agent to send to, looking it up again if the one at startup failed.
@@ -8119,35 +8065,6 @@ mod tests {
         s.view_origin = (0, 0);
         s.scroll.on_content(100, 10);
         s
-    }
-
-    /// **A mode picked before the connection has to reach the gate.** Shift+Tab works the whole
-    /// time "connecting…" is on screen — first enrollment sits there for as long as it takes to
-    /// walk to a browser — but `last_mode` is only seeded once that loop ends, so the main loop's
-    /// edge check could never fire for a mode changed inside it. The bar said one mode while the
-    /// gate went on using another, and no later keypress reconciled them.
-    ///
-    /// This pins the contract the pre-connection loop now honours: whatever the keys leave in
-    /// `state`, the gate decides by.
-    #[test]
-    fn a_mode_picked_before_connecting_still_reaches_the_gate() {
-        let mut s = state();
-        let bridge = crate::tools::bridge::Bridge::new();
-        bridge.sync(s.mode, &s.config, s.plan_decided);
-        let write = crate::tools::gate::Call::new("code_edit", "edit", "a.rs".into());
-        assert_eq!(bridge.decide(&write), crate::tools::gate::Decision::Run, "normal runs");
-
-        // Cycle to plan the way the pre-connection loop does — `on_key` then `apply`, nothing else.
-        while s.mode != Mode::Plan {
-            for action in on_key(&s, key(KeyCode::BackTab, KeyModifiers::SHIFT)) {
-                apply(&mut s, &action);
-            }
-        }
-        bridge.sync(s.mode, &s.config, s.plan_decided);
-        assert!(
-            matches!(bridge.decide(&write), crate::tools::gate::Decision::Refuse(_)),
-            "the gate is still on the old mode"
-        );
     }
 
     /// Shift+Enter and Alt+Enter are newlines, not submits. With the kitty keyboard protocol
@@ -8657,53 +8574,6 @@ mod tests {
         assert!(s.queued.is_empty(), "{:?}", s.queued);
     }
 
-    /// **With a conversation in progress the mode does not hijack it.** Switching to work or
-    /// job still sends the next message to the current session — this used to stage the
-    /// moment the mode changed and quietly open a new session. That really was confusing.
-    #[test]
-    fn restage_keeps_the_active_conversation() {
-        let mut s = state();
-        s.lang = crate::lang::Lang::Ko;
-        let mut session = Session::new(None);
-        session.switch_to("지금-세션".into(), None);
-        s.mode = crate::mode::Mode::Work;
-        restage(&s, &mut session);
-        assert_eq!(session.pending_open(), None, "must not hijack the conversation in progress");
-    }
-
-    /// **Changing the mode writes nothing into the transcript.** A transcript entry is
-    /// permanent — with no server events yet it sat at the very top of the screen and stayed
-    /// there. The bottom bar names the mode already.
-    #[test]
-    fn changing_the_mode_says_nothing_on_screen() {
-        for mode in [crate::mode::Mode::Work, crate::mode::Mode::Job, crate::mode::Mode::Plan] {
-            let mut s = state();
-            let mut session = Session::new(None);
-            s.mode = mode;
-            restage(&s, &mut session);
-            assert!(s.timeline.items().is_empty(), "{mode:?} left something on screen");
-
-            // And the same with a conversation already in progress.
-            let mut s = state();
-            let mut session = Session::new(None);
-            session.switch_to("지금-세션".into(), None);
-            s.mode = mode;
-            restage(&s, &mut session);
-            assert!(s.timeline.items().is_empty(), "{mode:?} spoke over the conversation");
-        }
-    }
-
-    /// With no conversation the mode decides what opens — the first message becomes the work
-    /// or job.
-    #[test]
-    fn restage_stages_an_open_only_without_a_conversation() {
-        let mut s = state();
-        let mut session = Session::new(None);
-        s.mode = crate::mode::Mode::Job;
-        restage(&s, &mut session);
-        assert_eq!(session.pending_open(), Some(crate::mode::Route::Job));
-    }
-
     /// An ordinary message still goes to the server.
     #[test]
     fn a_normal_message_still_goes_to_the_server() {
@@ -8712,22 +8582,42 @@ mod tests {
         assert!(s.command_out.is_none());
     }
 
-    /// `/mode 계획` changes the mode and says so on screen. **Korean names are accepted
-    /// too** — someone on the English screen should still be able to type what their hands
-    /// know.
+    /// `/mode goal` changes the mode and says so on screen, by the English name in either
+    /// language.
     #[test]
     fn the_mode_command_changes_the_mode_and_says_so() {
-        let mut s = state();
-        s.lang = crate::lang::Lang::Ko;
-        run_command(&mut s, "/mode 계획");
-        assert_eq!(s.mode, crate::mode::Mode::Plan);
-        assert!(last_system(&mut s).contains("계획"), "{}", last_system(&mut s));
+        for lang in [crate::lang::Lang::Ko, crate::lang::Lang::En] {
+            let mut s = state();
+            s.lang = lang;
+            run_command(&mut s, "/mode goal");
+            assert_eq!(s.mode, crate::mode::Mode::Goal);
+            assert!(last_system(&mut s).contains("Goal"), "{}", last_system(&mut s));
+        }
+    }
 
+    /// **A conversation keeps the mode it started in.** Shift+Tab and `/mode` both refuse once one
+    /// is open, and say why in the current mode's name.
+    #[test]
+    fn the_mode_cannot_change_once_a_session_is_open() {
         let mut s = state();
-        s.lang = crate::lang::Lang::En;
-        run_command(&mut s, "/mode plan");
-        assert_eq!(s.mode, crate::mode::Mode::Plan);
-        assert!(last_system(&mut s).contains("plan"), "{}", last_system(&mut s));
+        s.session_id = Some("s-1".into());
+        for a in on_key(&s, key(KeyCode::BackTab, KeyModifiers::SHIFT)) {
+            apply(&mut s, &a);
+        }
+        assert_eq!(s.mode, crate::mode::Mode::Work);
+        assert!(s.status().is_some_and(|m| m.contains("Work")), "{:?}", s.status());
+
+        run_command(&mut s, "/mode ghost");
+        assert_eq!(s.mode, crate::mode::Mode::Work);
+    }
+
+    #[test]
+    fn the_mode_can_change_before_anything_is_sent() {
+        let mut s = state();
+        for a in on_key(&s, key(KeyCode::BackTab, KeyModifiers::SHIFT)) {
+            apply(&mut s, &a);
+        }
+        assert_eq!(s.mode, crate::mode::Mode::Goal);
     }
 
     /// Without an argument `/mode` opens a panel instead of a line of text — the
@@ -8736,7 +8626,7 @@ mod tests {
     #[test]
     fn mode_without_an_argument_opens_a_panel() {
         let mut s = state();
-        s.mode = crate::mode::Mode::Job;
+        s.mode = crate::mode::Mode::Ghost;
         run_command(&mut s, "/mode");
         let panel = s.panel.as_ref().expect("the mode panel should be up");
         assert!(
@@ -8779,17 +8669,16 @@ mod tests {
     #[test]
     fn the_mode_panel_moves_its_cursor_and_applies_it() {
         let mut s = state();
-        s.mode = crate::mode::Mode::Plan;
         run_command(&mut s, "/mode");
-        assert_eq!(s.panel.as_ref().unwrap().mode_pick, Some(crate::mode::Mode::Plan));
-        // One row down from 계획 is 일.
+        assert_eq!(s.panel.as_ref().unwrap().mode_pick, Some(crate::mode::Mode::Work));
+        // One row down from Work is Goal.
         for a in on_key(&s, key(KeyCode::Down, KeyModifiers::NONE)) {
             apply(&mut s, &a);
         }
-        assert_eq!(s.panel.as_ref().unwrap().mode_pick, Some(crate::mode::Mode::Work));
-        assert_eq!(s.mode, crate::mode::Mode::Plan, "moving the cursor changed the mode");
+        assert_eq!(s.panel.as_ref().unwrap().mode_pick, Some(crate::mode::Mode::Goal));
+        assert_eq!(s.mode, crate::mode::Mode::Work, "moving the cursor changed the mode");
         apply(&mut s, &Action::PanelChoose);
-        assert_eq!(s.mode, crate::mode::Mode::Work, "Enter did not apply the row");
+        assert_eq!(s.mode, crate::mode::Mode::Goal, "Enter did not apply the row");
         assert!(s.panel.is_none(), "the panel stayed up");
     }
 
@@ -8799,13 +8688,13 @@ mod tests {
     #[test]
     fn escape_on_the_mode_panel_changes_nothing() {
         let mut s = state();
-        s.mode = crate::mode::Mode::Job;
+        s.mode = crate::mode::Mode::Ghost;
         run_command(&mut s, "/mode");
         for a in on_key(&s, key(KeyCode::Down, KeyModifiers::NONE)) {
             apply(&mut s, &a);
         }
         apply(&mut s, &Action::PanelClose);
-        assert_eq!(s.mode, crate::mode::Mode::Job, "closing the panel applied the cursor");
+        assert_eq!(s.mode, crate::mode::Mode::Ghost, "closing the panel applied the cursor");
     }
 
     /// Tab moves focus onto the account panel's logout button, and Enter activates
@@ -8873,7 +8762,7 @@ mod tests {
     fn status_shows_the_session_picture() {
         let mut s = state();
         s.lang = crate::lang::Lang::Ko;
-        let mut session = Session::new(None);
+        let mut session = Session::new();
         session.switch_to("세션-1".into(), Some("프로젝트-1".into()));
         s.agent = "Main Agent".into();
         s.usage.model = Some("claude-opus-5-1m".into());
@@ -8890,7 +8779,7 @@ mod tests {
         let mut s = state();
         s.lang = crate::lang::Lang::En;
         s.agent = "Main Agent".into();
-        let session = Session::new(None);
+        let session = Session::new();
         let said = s.lang.status_text(&status_info(&s, &session));
         assert!(said.contains("none yet"), "{said}");
         assert!(said.contains("Main Agent"), "{said}");
@@ -8997,8 +8886,8 @@ mod tests {
         assert_eq!(s.config.dir_access, crate::config::DirAccess::Allow);
         assert!(last_system(&mut s).contains("허용"), "{}", last_system(&mut s));
 
-        run_command(&mut s, "/config mode 계획");
-        assert_eq!(s.config.default_mode, Some(crate::mode::Mode::Plan));
+        run_command(&mut s, "/config mode goal");
+        assert_eq!(s.config.default_mode, Some(crate::mode::Mode::Goal));
 
         run_command(&mut s, "/config mode off");
         assert_eq!(s.config.default_mode, None);
@@ -10042,14 +9931,12 @@ mod tests {
         assert!(amount > 0.5, "a reveal just begun should still be near the background: {amount}");
     }
 
-    /// **A plan opens the panel, and deciding it closes the panel and the fence together.** There
+    /// **A plan opens the panel, and deciding it closes the panel.** There
     /// is no approve call in the protocol: attacca reads the message following an open
     /// `submit_plan` as the decision, so sending is approving.
     #[test]
-    fn a_submitted_plan_can_be_approved_and_the_fence_comes_down_with_it() {
+    fn a_submitted_plan_can_be_approved() {
         let mut s = state();
-        s.mode = crate::mode::Mode::Plan;
-        assert!(!s.plan_decided, "nothing has been agreed yet");
 
         let plan = crate::plan::Submitted {
             seq: 5,
@@ -10069,12 +9956,10 @@ mod tests {
             }),
         );
         assert_eq!(s.plan.as_ref().map(|p| p.seq), Some(5), "the plan never reached the screen");
-        assert!(!s.plan_decided);
 
         // The plan starts folded: the first Enter opens it and approves nothing.
         assert_eq!(on_key(&s, key(KeyCode::Enter, KeyModifiers::NONE)), vec![Action::TogglePlan]);
         apply(&mut s, &Action::TogglePlan);
-        assert!(!s.plan_decided, "a folded plan was approved unread");
 
         // Enter on an empty draft, once it is open, is what sends the approval.
         let keys = on_key(&s, key(KeyCode::Enter, KeyModifiers::NONE));
@@ -10085,16 +9970,12 @@ mod tests {
 
         apply(&mut s, &Action::Submit(said.clone()));
         assert!(s.plan.is_none(), "the panel stayed up after it was decided");
-        assert!(s.plan_decided, "the fence stayed up after the plan was agreed");
     }
 
-    /// **A revised plan puts the fence back up.** The agent submitting again is how the loop goes
-    /// round, and writes must wait on the new decision rather than riding the old one.
+    /// **A revised plan comes back up.** The agent submitting again is how the loop goes round.
     #[test]
     fn a_revised_plan_has_to_be_agreed_all_over_again() {
         let mut s = state();
-        s.mode = crate::mode::Mode::Plan;
-        s.plan_decided = true;
 
         let plan = crate::plan::Submitted { seq: 9, markdown: "# v2".into(), decided: false };
         apply(
@@ -10106,7 +9987,6 @@ mod tests {
                 plan: Some(Box::new(plan)),
             }),
         );
-        assert!(!s.plan_decided, "a new plan rode in on the last one's approval");
         assert_eq!(s.plan.as_ref().map(|p| p.seq), Some(9));
 
         // Ctrl+P is what reads the whole of it.
@@ -10199,7 +10079,7 @@ mod tests {
     /// number of its own and anything still queued from the old one is stale.
     #[test]
     fn leaving_a_session_gives_up_its_stream() {
-        let mut s = crate::conn::Session::new(None);
+        let mut s = crate::conn::Session::new();
         let first = s.next_stream();
         s.switch_to("a".into(), None);
         assert_ne!(s.stream_gen(), first, "switching must abandon the stream");
@@ -11422,7 +11302,7 @@ mod tests {
     #[test]
     fn quitting_while_a_turn_runs_asks_the_server_for_nothing() {
         let mut s = state();
-        let mut session = Session::new(None);
+        let mut session = Session::new();
         session.switch_to("세션-1".into(), None);
         apply(&mut s, &Action::Frame(Frame::Status { running: true }));
 
@@ -12285,54 +12165,21 @@ mod interaction {
         })
     }
 
-    /// **Approving a plan reaches the gate.** `apply` lowered the fence on screen, but the gate
-    /// reads its own copy and nothing carried the approval there — so every write the agent made
-    /// to carry the plan out was refused (C2). The loop syncs after every event now; this drives
-    /// the same seam.
-    #[test]
-    fn an_approved_plan_lowers_the_fence_at_the_gate() {
-        use crate::tools::gate::{Call, Decision};
-        let mut s = state();
-        s.mode = Mode::Plan;
-        let bridge = crate::tools::bridge::Bridge::new();
-        let write = Call::new("code_edit", "edit", "a.rs".into());
-
-        apply(&mut s, &plan_frame(5, false));
-        sync_gate(&bridge, &s);
-        assert!(matches!(bridge.decide(&write), Decision::Refuse(_)), "undecided, yet writable");
-
-        // The first Enter only opens the folded plan; the second approves it.
-        for _ in 0..2 {
-            for action in on_key(&s, key(KeyCode::Enter, KeyModifiers::NONE)) {
-                apply(&mut s, &action);
-            }
-        }
-        sync_gate(&bridge, &s);
-        assert_eq!(bridge.decide(&write), Decision::Run, "the approval never reached the gate");
-
-        // And a revised plan puts it back up.
-        apply(&mut s, &plan_frame(9, false));
-        sync_gate(&bridge, &s);
-        assert!(matches!(bridge.decide(&write), Decision::Refuse(_)));
-    }
-
     /// **A plan belongs to its thread.** Left behind, Enter on the next thread's empty draft sent
-    /// the approval there, and an approval given in one thread lowered the fence in another (C6).
+    /// the approval there (C6).
     #[test]
     fn leaving_a_thread_leaves_its_plan_behind() {
         let mut s = state();
         apply(&mut s, &plan_frame(5, false));
-        s.plan_decided = true;
         leave_session(&mut s);
         assert!(s.plan.is_none());
-        assert!(!s.plan_decided, "the last thread's approval rode into this one");
         assert_eq!(on_key(&s, key(KeyCode::Enter, KeyModifiers::NONE)), vec![]);
     }
 
-    /// **Coming back to a thread whose plan was agreed reads the agreement back.** Leaving drops
-    /// it, so the thread's own history is where it has to come from.
+    /// **Coming back to a thread shows the plan it is still waiting on**, not one already agreed.
+    /// Leaving drops it, so the thread's own history is where it has to come from.
     #[test]
-    fn a_thread_whose_plan_was_agreed_comes_back_agreed() {
+    fn a_thread_comes_back_with_the_plan_it_is_waiting_on() {
         let mut s = state();
         let past = |seq: i64, decided: bool| Past {
             cursor: seq,
@@ -12345,13 +12192,12 @@ mod interaction {
             })),
         };
         apply(&mut s, &Action::Frame(Frame::History { entries: vec![past(5, true)] }));
-        assert!(s.plan_decided, "an agreed plan came back undecided");
+        assert!(s.plan.is_none(), "an agreed plan came back up");
 
         apply(
             &mut s,
             &Action::Frame(Frame::History { entries: vec![past(5, true), past(9, false)] }),
         );
-        assert!(!s.plan_decided, "a newer plan still waiting must keep the fence up");
         assert_eq!(s.plan.as_ref().map(|p| p.seq), Some(9));
     }
 

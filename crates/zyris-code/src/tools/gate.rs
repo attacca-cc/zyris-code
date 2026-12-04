@@ -17,7 +17,6 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::config::{Config, DirAccess};
-use crate::mode::Mode;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
@@ -75,55 +74,13 @@ pub enum Decision {
     Refuse(String),
 }
 
-/// The target that marks a `wait.until` call as a probe.
-///
-/// **The plan-mode decision reads this.** `until` splits on its arguments — asking about something
-/// already running is a read, but a probe runs a command. `decide` never looks at arguments, so
-/// `target_of` carries that fact in the target instead.
+/// The target that marks a `wait.until` call as a probe: one that runs a command rather than
+/// asking about something already running.
 pub const PROBE_TARGET: &str = "probe";
 
-/// Read-only capabilities. They pass even in plan mode — **you must see before you can plan.**
-fn only_reads(call: &Call) -> bool {
-    let tool = call.tool.as_str();
-    match call.capability.as_str() {
-        "file_io" | "skill" | "search" | "rules" => true,
-        // Peeking at a PTY is reading. Opening and writing are not.
-        "terminal" => matches!(tool, "read" | "screen"),
-        // work creates work on the **server**, not this computer. Only the two that look are reads —
-        // waking a sub-agent is exactly what plan mode is meant to stop.
-        "work" => matches!(tool, "status" | "list"),
-        // **Reading a repository is reading.** Plan mode is "look before you touch anything", and
-        // a plan for a change starts with the log and the diff. What alters the checkout — moving
-        // branch, committing, pushing — does not pass.
-        // The issues and pull requests are where the reason for a change usually is, so they
-        // read too. Opening one, commenting or reviewing is doing something, and does not.
-        "git" => matches!(tool, "status" | "log" | "diff" | "branches" | "issues" | "pulls"),
-        // Only looking passes. `start` runs a command, and `stop` kills a running build — an
-        // **irreversible write**. `until` runs a command only when it is a probe.
-        "wait" => match tool {
-            "list" | "logs" => true,
-            "until" => call.target != PROBE_TARGET,
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-/// `plan_decided` is whether the person has decided the plan this session handed back. It only
-/// means anything in plan mode.
-///
-/// **Plan mode's fence comes down when the plan is agreed** (2026-08-18 user decision). Investigating
-/// and waiting on a decision are both times when nothing should be written; once the person has
-/// said go ahead, the agent is carrying out something they agreed to and refusing it would leave
-/// an approved plan with no way to happen. Submitting a revised plan closes the fence again, which
-/// is what makes the loop work.
-pub fn decide(mode: Mode, config: &Config, call: &Call, plan_decided: bool) -> Decision {
-    // Plan mode comes first. Refusing over something immutable is wasted effort.
-    if mode == Mode::Plan && !plan_decided && !only_reads(call) {
-        return Decision::Refuse(
-            "Plan mode: nothing may be written or run yet. Say what you mean to do first.".into(),
-        );
-    }
+/// **The mode has no say here** (2026-12-05): Work, Goal and Ghost only decide what the next
+/// message opens. Plan mode's write fence went with plan mode.
+pub fn decide(config: &Config, call: &Call) -> Decision {
     if let Some(path) = &call.dangling {
         return Decision::Refuse(format!(
             "`{}` is a dangling symbolic link, so it cannot be written.",
@@ -441,7 +398,6 @@ pub fn target_of(capability: &str, tool: &str, args: &Value) -> String {
                 first
             }
         }
-        // **Whether it is a probe splits the plan-mode decision** (`only_reads`).
         ("wait", "until") => {
             if args.get("command").and_then(Value::as_str).is_some_and(|c| !c.is_empty()) {
                 PROBE_TARGET.to_string()
@@ -561,7 +517,7 @@ mod tests {
         ));
         let allow = Config { dir_access: DirAccess::Allow, ..Config::default() };
 
-        assert!(matches!(decide(Mode::Normal, &allow, &asked, true), Decision::Refuse(_)));
+        assert!(matches!(decide(&allow, &asked), Decision::Refuse(_)));
     }
 
     /// **A credential is refused however the directory setting is set.**
@@ -583,7 +539,7 @@ mod tests {
             let asked = reaching("file_io", "read", json!({ "path": path }));
             for config in [&allow, &deny] {
                 assert!(
-                    matches!(decide(Mode::Normal, config, &asked, false), Decision::Refuse(_)),
+                    matches!(decide(config, &asked), Decision::Refuse(_)),
                     "{file} was handed over with dir_access {:?}",
                     config.dir_access
                 );
@@ -604,79 +560,14 @@ mod tests {
         ] {
             let asked = reaching("file_io", "read", json!({ "path": path }));
             assert!(
-                matches!(decide(Mode::Normal, &allow, &asked, false), Decision::Refuse(_)),
+                matches!(decide(&allow, &asked), Decision::Refuse(_)),
                 "{path} was handed over",
             );
         }
         // And the fence is around that directory, not the whole config directory ‒ skills and
         // plugins live beside it and are ordinary files somebody may well be editing.
         let ordinary = reaching("file_io", "read", json!({ "path": format!("{APP}/skills/a.md") }));
-        assert!(!matches!(decide(Mode::Normal, &allow, &ordinary, false), Decision::Refuse(_)));
-    }
-
-    /// **Plan mode's fence comes down when the plan is agreed.** Investigating and waiting on a
-    /// decision are both times when nothing should be written; once the person has said go ahead,
-    /// refusing would leave an approved plan with no way to happen.
-    #[test]
-    fn an_agreed_plan_is_allowed_to_be_carried_out() {
-        let config = Config::default();
-        let write = call("code_edit", "write", "src/app.rs");
-        assert!(
-            matches!(decide(Mode::Plan, &config, &write, false), Decision::Refuse(_)),
-            "a write went through before anything had been agreed",
-        );
-        assert!(
-            matches!(decide(Mode::Plan, &config, &write, true), Decision::Run),
-            "an approved plan could not be carried out",
-        );
-        // The other modes never looked at it.
-        for mode in [Mode::Normal, Mode::Job, Mode::Work] {
-            for decided in [false, true] {
-                assert!(matches!(decide(mode, &config, &write, decided), Decision::Run));
-            }
-        }
-    }
-
-    /// **Plan mode is "look before you touch", so looking has to work.** A plan for a change is
-    /// written from the log and the diff; refusing those sends the agent back to `terminal.exec`,
-    /// which plan mode refuses too, and it stops with nothing to say.
-    #[test]
-    fn planning_can_read_a_repository_but_not_change_it() {
-        let config = Config::default();
-        for tool in ["status", "log", "diff", "branches"] {
-            let asked = call("git", tool, "");
-            assert!(
-                !matches!(decide(Mode::Plan, &config, &asked, false), Decision::Refuse(_)),
-                "git.{tool} was refused while planning",
-            );
-        }
-        for tool in ["commit", "push", "switch"] {
-            let asked = call("git", tool, "");
-            assert!(
-                matches!(decide(Mode::Plan, &config, &asked, false), Decision::Refuse(_)),
-                "git.{tool} changed the checkout while planning",
-            );
-        }
-        // The same capability holds what GitHub knows, and the same split applies: the issues
-        // and pull requests are where the reason for a change usually is.
-        for tool in ["issues", "pulls"] {
-            assert!(
-                !matches!(
-                    decide(Mode::Plan, &config, &call("git", tool, ""), false),
-                    Decision::Refuse(_)
-                ),
-                "git.{tool} was refused while planning",
-            );
-        }
-        for tool in ["comment", "create_pull", "review", "request_review", "create_issue"] {
-            assert!(
-                matches!(
-                    decide(Mode::Plan, &config, &call("git", tool, ""), false),
-                    Decision::Refuse(_)
-                ),
-                "git.{tool} spoke to the world while planning",
-            );
-        }
+        assert!(!matches!(decide(&allow, &ordinary), Decision::Refuse(_)));
     }
 
     /// **The shell is scanned for it too.** Wrapping a capability in the gate is not enough when
@@ -707,7 +598,7 @@ mod tests {
                 .leaving(escaping_path(root(), "terminal", "exec", &args))
                 .reaching_for(secret_path(&app_dir, root(), "terminal", "exec", &args));
             assert!(
-                matches!(decide(Mode::Normal, &allow, &asked, false), Decision::Refuse(_)),
+                matches!(decide(&allow, &asked), Decision::Refuse(_)),
                 "`{command}` went through"
             );
         }
@@ -727,21 +618,6 @@ mod tests {
             "/home/ruma/zyris-code/github.json",
         ] {
             assert!(!is_secret_file(app(), Path::new(path)), "{path}");
-        }
-    }
-
-    /// **Plan mode can't wake sub-agents.** `work.start` creates work on the server and opens
-    /// a worktree per task — exactly what plan mode is meant to stop.
-    #[test]
-    fn planning_mode_may_look_at_works_but_not_start_one() {
-        let config = Config::default();
-        for read in ["status", "list"] {
-            let seen = decide(Mode::Plan, &config, &call("work", read, ""), false);
-            assert_eq!(seen, Decision::Run, "looking is allowed in plan mode too: {read}");
-        }
-        for write in ["start", "say", "stop", "resume"] {
-            let seen = decide(Mode::Plan, &config, &call("work", write, ""), false);
-            assert!(matches!(seen, Decision::Refuse(_)), "it passed in plan mode: {write}");
         }
     }
 
@@ -767,26 +643,6 @@ mod tests {
         assert_eq!(escaping_path(root(), "wait", "until", &json!({ "work": "w_1" })), None);
     }
 
-    /// Plan mode means "do nothing yet". **Only looking passes.**
-    #[test]
-    fn planning_mode_refuses_start_but_answers_list() {
-        let config = Config::default();
-        let seen = |tool: &str, args: Value| {
-            decide(Mode::Plan, &config, &call("wait", tool, &target_of("wait", tool, &args)), false)
-        };
-        assert_eq!(seen("list", json!({})), Decision::Run);
-        assert_eq!(seen("logs", json!({ "job": "b1" })), Decision::Run);
-        assert_eq!(seen("until", json!({ "job": "b1" })), Decision::Run);
-        assert_eq!(seen("until", json!({ "work": "w_1" })), Decision::Run);
-        for refused in [
-            seen("start", json!({ "command": "ls" })),
-            seen("until", json!({ "command": "gh run view" })),
-            seen("stop", json!({ "job": "b1" })),
-        ] {
-            assert!(matches!(refused, Decision::Refuse(_)), "passed in plan mode: {refused:?}");
-        }
-    }
-
     /// The target that says on screen what is running.
     #[test]
     fn the_target_of_a_job_is_its_command_or_its_id() {
@@ -796,51 +652,10 @@ mod tests {
         assert_eq!(target_of("wait", "until", &json!({ "job": "b1" })), "b1");
     }
 
-    /// **Plan is the only blocking mode.** work·job modes only decide where my words go, and
-    /// tool decisions must match the normal mode — if they blocked too, a job left running would
-    /// be unable to do anything the moment it called this node's tools.
-    #[test]
-    fn only_planning_mode_holds_tools_back() {
-        let config = Config::default();
-        let calls = [
-            call("terminal", "exec", "ls"),
-            call("code_edit", "write", "a.rs"),
-            call("work", "start", ""),
-            call("file_io", "read", "a.rs"),
-        ];
-        for mode in [Mode::Job, Mode::Work, Mode::Job] {
-            for c in &calls {
-                assert_eq!(
-                    decide(mode, &config, c, false),
-                    Decision::Run,
-                    "{mode:?} blocked it: {c:?}"
-                );
-            }
-        }
-        // The comparison spot — plan mode blocks the same call.
-        assert!(matches!(
-            decide(Mode::Plan, &config, &call("code_edit", "write", "a.rs"), false),
-            Decision::Refuse(_)
-        ));
-    }
-
-    /// **The fence is independent of mode.** All four refuse outside when the setting is deny —
-    /// if work·job modes were the hole, just switching modes would open the whole computer.
-    #[test]
-    fn every_mode_refuses_outside_when_denied() {
-        let outside = out("file_io", "read", "/etc/passwd");
-        for mode in Mode::ALL {
-            let seen = decide(mode, &Config::default(), &outside, false);
-            // Plan mode already refuses before that (writes) or here (reads). Not passing is enough.
-            assert_ne!(seen, Decision::Run, "{mode:?} just walked outside");
-        }
-    }
-
-    /// In normal mode it **just runs without asking.** With no path there is nothing for the fence to catch —
-    /// this capability has only one decision: the mode.
+    /// It **just runs without asking.** With no path there is nothing for the fence to catch.
     #[test]
     fn a_work_call_has_no_path_to_escape_from() {
-        let seen = decide(Mode::Job, &Config::default(), &call("work", "start", ""), false);
+        let seen = decide(&Config::default(), &call("work", "start", ""));
         assert_eq!(seen, Decision::Run);
     }
 
@@ -854,7 +669,7 @@ mod tests {
             out("file_io", "read", "Cargo.toml"),
             out("terminal", "exec", "."),
         ] {
-            assert_eq!(decide(Mode::Job, &c, &call, false), Decision::Run, "{call:?}");
+            assert_eq!(decide(&c, &call), Decision::Run, "{call:?}");
         }
     }
 
@@ -866,7 +681,7 @@ mod tests {
         for path in ["/home/ruma/attacca/Cargo.toml", "../attacca/x.rs", "/etc/passwd"] {
             let call = out("code_edit", "edit", path);
             assert!(call.outside.is_some(), "{path} was not caught as leaving");
-            assert!(matches!(decide(Mode::Job, &c, &call, false), Decision::Refuse(_)), "{path}");
+            assert!(matches!(decide(&c, &call), Decision::Refuse(_)), "{path}");
         }
     }
 
@@ -874,7 +689,7 @@ mod tests {
     #[test]
     fn even_reading_outside_refuses_when_denied() {
         let call = out("file_io", "read", "/home/ruma/attacca/.env");
-        assert!(matches!(decide(Mode::Job, &Config::default(), &call, false), Decision::Refuse(_)));
+        assert!(matches!(decide(&Config::default(), &call), Decision::Refuse(_)));
     }
 
     /// **`allow` runs it** — no per-directory grants, no approval window. That is the whole
@@ -885,34 +700,8 @@ mod tests {
         for path in ["/home/ruma/attacca/Cargo.toml", "/etc/passwd"] {
             let call = out("file_io", "read", path);
             assert!(call.outside.is_some(), "{path} was not caught as leaving");
-            assert_eq!(decide(Mode::Job, &c, &call, false), Decision::Run, "{path}");
+            assert_eq!(decide(&c, &call), Decision::Run, "{path}");
         }
-    }
-
-    /// Plan mode blocks changes. **Refusing over something immutable is wasted effort.**
-    #[test]
-    fn planning_refuses_before_the_directory_policy() {
-        let call = out("code_edit", "edit", "/home/ruma/attacca/x.rs");
-        let Decision::Refuse(why) = decide(Mode::Plan, &Config::default(), &call, false) else {
-            panic!("it passed in plan mode");
-        };
-        assert!(why.contains("Plan mode"), "{why}");
-    }
-
-    /// Reading passes in plan mode too — but the directory policy still applies outside.
-    #[test]
-    fn reading_works_while_planning_but_still_respects_the_policy() {
-        let c = Config::default();
-        assert_eq!(decide(Mode::Plan, &c, &out("search", "grep", "."), false), Decision::Run);
-        assert!(matches!(
-            decide(Mode::Plan, &c, &out("file_io", "read", "/etc/passwd"), false),
-            Decision::Refuse(_)
-        ));
-        let allow = Config { dir_access: DirAccess::Allow, ..Config::default() };
-        assert_eq!(
-            decide(Mode::Plan, &allow, &out("file_io", "read", "/etc/passwd"), false),
-            Decision::Run
-        );
     }
 
     /// Absolute paths inside a shell command are caught too. **A net, not a wall** — catches accidental leaving.

@@ -30,7 +30,7 @@ pub fn left_spans(state: &State) -> Vec<Span<'static>> {
     // No spaces around the middle dot. Mode and agent are meant to be read as **one set**, so a gap
     // makes them look like two separate pieces of info — close together, the eye takes them in at once.
     let mut left = vec![
-        Span::styled(state.mode.label(state.lang), Style::default().fg(state.mode.color())),
+        Span::styled(state.mode.label(), Style::default().fg(state.mode.color())),
         Span::styled("∙", Style::default().fg(theme::border_light())),
         // An agent's name is an identifier too, and an unbounded one pushed what follows it off
         // the line.

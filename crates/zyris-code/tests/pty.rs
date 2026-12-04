@@ -208,7 +208,7 @@ impl Session {
     /// on unix and a console API call on Windows, so waiting for `CSI ? 1049 h` would be waiting
     /// for something that platform never puts on the wire. The bottom bar is text either way.
     fn wait_until_ready(&mut self) {
-        let bar = self.wait_for_text("normal") || self.wait_for_text("일반");
+        let bar = self.wait_for_text("Work");
         assert!(bar, "the bottom bar never appeared — the app drew nothing:\n{}", self.text());
     }
 

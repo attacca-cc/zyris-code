@@ -240,7 +240,7 @@ mod tests {
     fn the_cursor_row_stays_in_view_on_a_short_terminal() {
         let last = *crate::mode::Mode::ALL.last().expect("modes");
         let mut panel =
-            crate::panel::mode(crate::lang::Lang::Ko, crate::mode::Mode::Normal, Some(last));
+            crate::panel::mode(crate::lang::Lang::Ko, crate::mode::Mode::Work, Some(last));
         let screen = render(&mut panel, 60, 9);
         assert!(screen.iter().any(|r| r.contains('❯')), "the cursor is off screen:\n{screen:#?}");
     }
@@ -248,7 +248,7 @@ mod tests {
     /// **The key hint wraps rather than being cut at the border.**
     #[test]
     fn the_key_hint_wraps_on_a_narrow_terminal() {
-        let mut panel = crate::panel::mode(crate::lang::Lang::En, crate::mode::Mode::Normal, None);
+        let mut panel = crate::panel::mode(crate::lang::Lang::En, crate::mode::Mode::Work, None);
         let keys = crate::lang::Lang::Ko.mode_pick_keys();
         let screen = render(&mut panel, 30, 40).join(" ");
         let last = keys.split_whitespace().last().expect("a hint");
@@ -274,7 +274,7 @@ mod tests {
             .iter()
             .map(|m| {
                 let mut panel =
-                    crate::panel::mode(crate::lang::Lang::Ko, crate::mode::Mode::Normal, Some(*m));
+                    crate::panel::mode(crate::lang::Lang::Ko, crate::mode::Mode::Work, Some(*m));
                 box_rect(&render(&mut panel, 100, 24))
             })
             .collect();

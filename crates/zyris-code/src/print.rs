@@ -60,20 +60,16 @@ pub fn prompt_from_stdin() -> anyhow::Result<String> {
 ///
 /// Returns once the turn ends. The caller keeps the runner alive around this, so a tool call
 /// arriving mid-turn is served the same way it would be with the screen up.
-pub async fn run(
-    api: Arc<AttaccaApiClient>,
-    bridge: crate::tools::bridge::Bridge,
-    prompt: &str,
-) -> anyhow::Result<()> {
+pub async fn run(api: Arc<AttaccaApiClient>, prompt: &str) -> anyhow::Result<()> {
     let agent_id = Session::agent_id(&api)
         .await
         .map_err(|e| anyhow::anyhow!("could not find the agent: {e}"))?;
 
-    // The preamble carries the skill list and this directory's instruction files, exactly as it
-    // does for the screen — an agent that behaves differently here would be a second product.
-    let mut session = Session::new(bridge.preamble());
+    // **A job, as the screen's default is** — an agent that behaves differently here would be a
+    // second product, and a job is what shows up in attacca's job list.
+    let mut session = Session::new();
     let opened = session
-        .open_for(&api, &agent_id, prompt, crate::mode::Mode::Normal)
+        .open_for(&api, &agent_id, prompt, crate::mode::Mode::Work)
         .await
         .map_err(|e| anyhow::anyhow!("could not open a thread: {e}"))?;
 

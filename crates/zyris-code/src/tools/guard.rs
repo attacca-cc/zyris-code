@@ -580,7 +580,6 @@ pub(crate) fn wire_deadline() -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mode::Mode;
     use serde_json::json;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -721,14 +720,10 @@ mod tests {
         let (fake, ran) = Fake::new("code_edit");
         let bridge = Bridge::new();
         bridge.set_root(std::path::PathBuf::from("/tmp/여기"));
-        bridge.sync(
-            Mode::Normal,
-            &crate::config::Config {
-                dir_access: crate::config::DirAccess::Allow,
-                ..Default::default()
-            },
-            false,
-        );
+        bridge.sync(&crate::config::Config {
+            dir_access: crate::config::DirAccess::Allow,
+            ..Default::default()
+        });
         let gate = Gate::new(fake, bridge);
 
         assert!(gate.dispatch(incoming("edit", json!({"path": "/etc/passwd"}))).await.is_ok());
@@ -740,26 +735,11 @@ mod tests {
     async fn the_normal_mode_runs_without_asking() {
         let (fake, ran) = Fake::new("code_edit");
         let bridge = Bridge::new();
-        bridge.sync(Mode::Job, &crate::config::Config::default(), false);
+        bridge.sync(&crate::config::Config::default());
         let gate = Gate::new(fake, bridge);
 
         assert!(gate.dispatch(incoming("edit", json!({"path": "a"}))).await.is_ok());
         assert!(ran.load(Ordering::SeqCst));
-    }
-
-    /// A refusal must be **a sentence the agent can read and change its behavior by.**
-    #[tokio::test]
-    async fn a_refusal_says_what_to_do_instead() {
-        let (fake, ran) = Fake::new("code_edit");
-        let bridge = Bridge::new();
-        bridge.sync(Mode::Plan, &crate::config::Config::default(), false);
-        let gate = Gate::new(fake, bridge);
-
-        let Err(e) = gate.dispatch(incoming("edit", json!({"path": "a"}))).await else {
-            panic!("it passed in plan mode")
-        };
-        assert!(!ran.load(Ordering::SeqCst));
-        assert!(e.message.contains("Plan mode"), "{}", e.message);
     }
 
     /// Reading is never blocked in any mode — without reading, nothing can start.
@@ -767,7 +747,7 @@ mod tests {
     async fn reading_is_never_gated() {
         let (fake, ran) = Fake::new("file_io");
         let bridge = Bridge::new();
-        bridge.sync(Mode::Job, &crate::config::Config::default(), false);
+        bridge.sync(&crate::config::Config::default());
         let gate = Gate::new(fake, bridge);
 
         assert!(gate.dispatch(incoming("read", json!({"path": "a"}))).await.is_ok());
@@ -780,7 +760,7 @@ mod tests {
         let (mut fake, _) = Fake::new("terminal");
         fake.reply = Some(json!({"pty": "p1"}));
         let bridge = Bridge::new();
-        bridge.sync(Mode::Job, &crate::config::Config::default(), false);
+        bridge.sync(&crate::config::Config::default());
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         bridge.attach(tx);
         let gate = Gate::new(fake, bridge.clone());
@@ -801,7 +781,7 @@ mod tests {
     async fn a_long_exec_is_cut_to_the_ceiling_this_node_enforces() {
         let (fake, _) = Fake::new("terminal");
         let bridge = Bridge::new();
-        bridge.sync(Mode::Job, &crate::config::Config::default(), false);
+        bridge.sync(&crate::config::Config::default());
         let gate = Gate::new(fake, bridge);
 
         let ceiling = Duration::from_secs(1800);

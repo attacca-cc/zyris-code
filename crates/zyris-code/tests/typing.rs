@@ -103,7 +103,7 @@ impl Session {
     fn wait_ready(&mut self) {
         let ok = self.wait_until(Duration::from_secs(20), |s| {
             let t = s.text();
-            t.contains("normal") || t.contains("일반")
+            t.contains("Work")
         });
         assert!(ok, "the bottom bar never appeared:\n{}", self.text());
     }
