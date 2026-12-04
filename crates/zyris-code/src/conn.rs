@@ -674,6 +674,8 @@ impl Session {
                 // `submit_plan` instead of doing the thing. That is the whole of plan mode now.
                 planning: false,
                 plan_mode,
+                factcheck: false,
+                ghost: false,
                 data: vec![],
             }),
         )

@@ -26,8 +26,8 @@ pub mod work;
 use std::path::PathBuf;
 
 use zyris::NodeBuilder;
+use zyris_capkit::terminal::PtyTerminal;
 use zyris_caps::TerminalServer;
-use zyris_terminal::PtyTerminal;
 
 use bridge::Bridge;
 use edit::{CodeEditServer, LocalEdit};

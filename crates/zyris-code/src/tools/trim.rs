@@ -276,7 +276,7 @@ mod tests {
     #[test]
     fn the_exec_description_points_at_wait_for_long_commands() {
         let mut d = zyris::ServeCapability::descriptor(&zyris_caps::TerminalServer(
-            zyris_terminal::PtyTerminal::default(),
+            zyris_capkit::terminal::PtyTerminal::default(),
         ));
         trim_descriptor(&mut d);
         let exec = d.tools.iter().find(|t| t.name == "exec").expect("exec must exist");
@@ -293,7 +293,7 @@ mod tests {
     #[test]
     fn exec_offers_a_choice_of_output_length() {
         let mut d = zyris::ServeCapability::descriptor(&zyris_caps::TerminalServer(
-            zyris_terminal::PtyTerminal::default(),
+            zyris_capkit::terminal::PtyTerminal::default(),
         ));
         trim_descriptor(&mut d);
         let exec = d.tools.iter().find(|t| t.name == "exec").expect("exec must exist");

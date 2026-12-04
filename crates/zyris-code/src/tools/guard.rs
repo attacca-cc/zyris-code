@@ -20,6 +20,18 @@ use crate::tools::budget;
 use crate::tools::clean;
 use crate::tools::gate::{dangling_write, escaping_path, resolved_args, target_of, Call, Decision};
 
+/// Tools upstream added that this node has not decided about, by `(capability, tool)`. They are
+/// left out of what is announced and refused if called anyway.
+///
+/// `terminal.poll` (zyris-protocol#50) runs a command in a `cwd` like `exec`, but every check this
+/// node makes — the working directory, the credential path, the run ceiling — reads `exec`'s
+/// arguments by name. Passed through, it would be a way round all of them.
+const UNREVIEWED: &[(&str, &str)] = &[("terminal", "poll")];
+
+fn unreviewed(capability: &str, tool: &str) -> bool {
+    UNREVIEWED.contains(&(capability, tool))
+}
+
 pub struct Gate<C> {
     inner: C,
     /// `descriptor()` builds the whole tool schema. Pulled once so it isn't called per call.
@@ -42,6 +54,8 @@ impl<C: ServeCapability> ServeCapability for Gate<C> {
         // Only the description is trimmed; name·schema value-parsing parts stay — dispatch doesn't read
         // the description, so trimming here only touches what gets announced.
         let mut descriptor = self.inner.descriptor();
+        let capability = descriptor.name.clone();
+        descriptor.tools.retain(|tool| !unreviewed(&capability, &tool.name));
         crate::tools::trim::trim_descriptor(&mut descriptor);
         // **Nothing here declares how long a caller should wait.** This node used to attach a
         // `CallLimit` to `terminal.exec` — half an hour by default — which handed this machine the
@@ -54,6 +68,12 @@ impl<C: ServeCapability> ServeCapability for Gate<C> {
     }
 
     async fn dispatch(&self, mut call: IncomingCall) -> Result<Outgoing> {
+        if unreviewed(&self.capability, &call.tool) {
+            return Err(WireError::invalid_params(format!(
+                "{}.{} is not offered by this node; use exec",
+                self.capability, call.tool
+            )));
+        }
         // If the args can't be read, the target is unknown, and without the target it's unknown
         // what is running. Then leave it as the empty value and take the decision.
         let args = call.params.to_json().unwrap_or(Value::Null);
@@ -388,7 +408,7 @@ impl<C: ServeCapability> Gate<C> {
     ///
     /// Two reasons, and the second is the one that is easy to miss.
     ///
-    /// Left out, `timeout_ms` means *no* clock at all in `zyris-terminal` — `child.wait()` with
+    /// Left out, `timeout_ms` means *no* clock at all in `zyris_capkit::terminal` — `child.wait()` with
     /// nothing bounding it — so a command that never returns never returns, and neither end has a
     /// way to take it back. Something has to fill that in, and this is the only place every call
     /// passes.
@@ -794,7 +814,7 @@ mod tests {
     }
 
     /// **Naming no timeout is not asking for no timeout.** Left out, `timeout_ms` means
-    /// `zyris-terminal` waits on the child with no clock at all, and neither end can take that
+    /// `zyris_capkit::terminal` waits on the child with no clock at all, and neither end can take that
     /// call back — so the ceiling is written in rather than left absent.
     #[tokio::test]
     async fn an_exec_that_named_no_timeout_is_given_the_ceiling() {
@@ -841,10 +861,33 @@ mod tests {
     ///
     /// **This is the test a change to `Gate::descriptor` breaks**, and nothing else can see it —
     /// the descriptor the agent is handed is the one built there.
+    /// **`terminal.poll` arrived with zyris-protocol#50 and this node has not decided about it.**
+    /// It runs a command in a `cwd` like `exec`, but nothing here reads its arguments: the
+    /// working-directory check, the credential-path check and the run ceiling are all keyed on
+    /// `exec`. Announced as-is it would be a way round every one of them, so it is neither offered
+    /// nor run. `exec` in a loop does the same job.
+    #[tokio::test]
+    async fn an_unreviewed_terminal_tool_is_neither_offered_nor_run() {
+        let gate = Gate::new(
+            zyris_caps::TerminalServer(zyris_capkit::terminal::PtyTerminal::default()),
+            Bridge::new(),
+        );
+        let names: Vec<String> = gate.descriptor().tools.into_iter().map(|t| t.name).collect();
+        assert!(names.iter().any(|n| n == "exec"), "{names:?}");
+        assert!(!names.iter().any(|n| n == "poll"), "{names:?}");
+
+        let refused = gate
+            .dispatch(incoming("poll", serde_json::json!({"command": "true", "cwd": "/"})))
+            .await
+            .err()
+            .expect("a poll is refused, not run");
+        assert!(refused.message.contains("poll"), "{}", refused.message);
+    }
+
     #[test]
     fn the_gate_declares_no_limit_on_any_tool() {
         let gate = Gate::new(
-            zyris_caps::TerminalServer(zyris_terminal::PtyTerminal::default()),
+            zyris_caps::TerminalServer(zyris_capkit::terminal::PtyTerminal::default()),
             Bridge::new(),
         );
         let announced = gate.descriptor();
