@@ -36,9 +36,10 @@ pub fn tmux_passthrough(sequence: &str) -> String {
 ///
 /// `read` asks for the tools that print the clipboard instead of filling it.
 ///
-/// **Windows has `clip.exe` to write and PowerShell to read.** `clip.exe` takes the console code
-/// page unless its input opens with a UTF-16 byte-order mark (`for_the_tool`); it is what a
-/// console that is not Windows Terminal — conhost, which reads no OSC 52 — copies through.
+/// **Windows goes through PowerShell both ways.** `clip.exe` reads the console code page, and fed
+/// UTF-16 behind a byte-order mark it puts the mark on the clipboard as a character; PowerShell
+/// told to read UTF-8 leaves exactly the text. It is what a console that is not Windows Terminal
+/// — conhost, which reads no OSC 52 — copies through.
 fn tools(
     env: &dyn Fn(&str) -> Option<String>,
     macos: bool,
@@ -68,7 +69,15 @@ fn tools(
                 ],
             )
         } else {
-            ("clip.exe", &[])
+            (
+                "powershell.exe",
+                &[
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "[Console]::InputEncoding=New-Object System.Text.UTF8Encoding $false; Set-Clipboard -Value ([Console]::In.ReadToEnd())",
+                ],
+            )
         });
     }
     if macos {
@@ -88,15 +97,6 @@ fn tools(
         ));
     }
     out
-}
-
-/// `text` in the bytes the clipboard tool reads: UTF-8, except for `clip.exe`, which takes UTF-16
-/// little-endian behind a byte-order mark and mangles anything else outside the code page.
-fn for_the_tool(text: &str, windows: bool) -> Vec<u8> {
-    if !windows {
-        return text.as_bytes().to_vec();
-    }
-    std::iter::once(0xFEFF).chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect()
 }
 
 /// The system clipboard's text, through the first tool that answers. `None` when there is no
@@ -138,7 +138,7 @@ fn through_a_tool(text: &str) -> bool {
             .stderr(Stdio::null())
             .spawn();
         let Ok(mut child) = spawned else { continue };
-        let bytes = for_the_tool(text, cfg!(windows));
+        let bytes = text.as_bytes().to_vec();
         // tmux is asked as well as the desktop's tool, not instead: before 3.2 it has no `-w`.
         let also = program == "tmux";
         std::thread::spawn(move || {
@@ -200,6 +200,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(windows))]
     fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
         move |k: &str| pairs.iter().find(|(key, _)| *key == k).map(|(_, v)| v.to_string())
     }
@@ -235,21 +236,22 @@ mod tests {
         assert!(tools(&env(&[("SSH_TTY", "/dev/pts/1")]), true, true).is_empty());
     }
 
-    /// `clip.exe` gets UTF-16 behind a byte-order mark; every other tool gets the text as it is.
-    #[test]
-    fn clip_exe_is_fed_utf16_behind_a_mark() {
-        assert_eq!(for_the_tool("한a", false), "한a".as_bytes());
-        assert_eq!(for_the_tool("한a", true), [0xFF, 0xFE, 0x5C, 0xD5, 0x61, 0x00]);
-    }
-
-    /// **Hangul survives the round trip through the real Windows clipboard** — the reason
-    /// `clip.exe` was once left out.
+    /// **Exactly the text lands on the real Windows clipboard, Hangul included**, and comes back.
+    /// The code points are asked for separately, so a stray byte-order mark cannot hide in either
+    /// direction's decoding.
     #[test]
     #[cfg(windows)]
     fn windows_copies_and_reads_back_hangul() {
-        assert!(through_a_tool("한글 clip ✓"));
-        // The writer is a thread of its own; give it time to finish.
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        assert_eq!(read().as_deref(), Some("한글 clip ✓"));
+        let text = "한글 clip ✓";
+        assert!(through_a_tool(text));
+        // The writer is a thread of its own, and PowerShell is slow to start.
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let out = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", "[int[]][char[]](Get-Clipboard -Raw) -join ','"])
+            .output()
+            .unwrap();
+        let want: Vec<String> = text.encode_utf16().map(|u| u.to_string()).collect();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), want.join(","));
+        assert_eq!(read().as_deref(), Some(text));
     }
 }
