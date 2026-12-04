@@ -25,8 +25,38 @@ VERSION=""
 INSTALL_DIR="${ZYRIS_CODE_INSTALL_DIR:-$HOME/.local/bin}"
 MODIFY_PATH=1
 
+# ── How it looks ─────────────────────────────────────────────────────────────
+#
+# **One account in marked rows**, the same marks and colours the app uses for the lines it prints
+# around an update, so the two read as one thing rather than two programs talking over each other.
+#
+# Colour only for a terminal, never under NO_COLOR or TERM=dumb: piped into a log, the escapes are
+# noise. **Marks only where the locale says UTF-8** — a bare container with no LANG draws `✓` as
+# mojibake, and ASCII marks say the same thing.
+paints() { [ -t "$1" ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != dumb ]; }
+esc="$(printf '\033')"
+if paints 1; then
+  bold="$esc[1m" dim="$esc[2m" reset="$esc[0m"
+  cyan="$esc[1;36m" green="$esc[1;32m" yellow="$esc[1;33m"
+else
+  bold="" dim="" reset="" cyan="" green="" yellow=""
+fi
+if paints 2; then red="$esc[1;31m" err_reset="$esc[0m"; else red="" err_reset=""; fi
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+  *UTF-8*|*utf-8*|*UTF8*|*utf8*) m_busy="↓" m_ok="✓" m_warn="!" m_err="✗" sep="·" ;;
+  *) m_busy=">" m_ok="+" m_warn="!" m_err="x" sep="-" ;;
+esac
+
 say() { printf '%s\n' "$*"; }
-die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+# row <colour> <mark> <label> <detail>
+row() { printf '  %s%s%s %s%-10s%s %s\n' "$1" "$2" "$reset" "$bold" "$3" "$reset" "$4"; }
+busy() { row "$cyan" "$m_busy" "$1" "$2"; }
+ok() { row "$green" "$m_ok" "$1" "$2"; }
+note() { row "$yellow" "$m_warn" "$1" "$2"; }
+# A line under a row: an explanation dim, a command to type bold.
+hint() { printf '    %s%s%s\n' "$dim" "$*" "$reset"; }
+cmd() { printf '      %s%s%s\n' "$bold" "$*" "$reset"; }
+die() { printf '  %s%s error%s %s\n' "$red" "$m_err" "$err_reset" "$*" >&2; exit 1; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -100,7 +130,12 @@ tmp="$(mktemp -d)"
 # However this ends, do not leave a directory behind.
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
-say "downloading $archive"
+say ""
+printf '  %s%szyris-code%s %sinstaller%s\n' "$bold" "$cyan" "$reset" "$bold" "$reset"
+hint "${VERSION:-latest} $sep $target $sep $INSTALL_DIR"
+say ""
+
+busy "download" "$archive"
 show "$base/$archive" "$tmp/$archive" \
   || die "no build for $target in that release. See https://github.com/$REPO/releases"
 
@@ -112,16 +147,16 @@ if fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" 2>/dev/null; then
     sum="$(shasum -a 256 "$tmp/$archive" | cut -d' ' -f1)"
   else
     sum=""
-    say "warning: no sha256 tool found, skipping the checksum"
+    note "skipped" "checksum: no sha256 tool found"
   fi
   if [ -n "$sum" ]; then
     want="$(grep " $archive\$" "$tmp/SHA256SUMS" | cut -d' ' -f1 || true)"
     [ -n "$want" ] || die "$archive is not listed in SHA256SUMS"
     [ "$sum" = "$want" ] || die "checksum mismatch for $archive — refusing to install"
-    say "checksum ok"
+    ok "verified" "sha256 checksum"
   fi
 else
-  say "warning: SHA256SUMS is missing from this release, skipping the checksum"
+  note "skipped" "checksum: SHA256SUMS is missing from this release"
 fi
 
 # ── Install ──────────────────────────────────────────────────────────────────
@@ -145,15 +180,15 @@ mv -f "$install_tmp" "$INSTALL_DIR/$BIN"
 stale="$INSTALL_DIR/$STALE_ALIAS"
 if [ -L "$stale" ] && [ "$(readlink "$stale")" = "$BIN" ]; then
   rm -f "$stale"
-  say "removed the old $STALE_ALIAS link; the command is $BIN"
+  ok "removed" "the old $STALE_ALIAS link; the command is $BIN"
 elif [ -e "$stale" ] && [ ! -L "$stale" ] && cmp -s "$stale" "$INSTALL_DIR/$BIN"; then
-  say "note: $stale is a copy of $BIN left by an older installer — remove it if you want the"
-  say "      $STALE_ALIAS name free for a Zyris node"
+  note "note" "$stale is a copy of $BIN left by an older installer"
+  hint "remove it if you want the $STALE_ALIAS name free for a Zyris node"
 fi
 
 # **Do not run it to ask its version.** It is a TUI that starts on launch and takes no
 # arguments, so that would open the app in the middle of an install.
-say "installed $BIN to $INSTALL_DIR"
+ok "installed" "$INSTALL_DIR/$BIN"
 
 # ── shell integration ────────────────────────────────────────────────────────
 # Up to two lines get written, **each with its own marker**, so a later version adds whatever an
@@ -193,14 +228,12 @@ case ":${PATH}:" in
 esac
 
 if [ "$MODIFY_PATH" = 0 ]; then
-  # **An update passes this**, and an update has no business rewriting startup files.
-  say ""
+  # **An update passes this**, and an update has no business rewriting startup files — nor
+  # telling somebody already running it how to start it.
   if [ "$on_path" = 0 ]; then
-    say "$INSTALL_DIR is not on your PATH. Add it yourself:"
-    say "    export PATH=\"$INSTALL_DIR:\$PATH\""
-    say ""
+    note "not found" "$INSTALL_DIR is not on your PATH. Add it yourself:"
+    cmd "export PATH=\"$INSTALL_DIR:\$PATH\""
   fi
-  say "Run it with:  $BIN"
   exit 0
 fi
 
@@ -244,20 +277,19 @@ case "$shell_name" in
     ;;
 esac
 
-say ""
 if [ -n "$edited" ]; then
-  say "Added $INSTALL_DIR to your PATH in:$edited"
-  say "Open a new terminal, or run this once in this one:"
-  say "    export PATH=\"$INSTALL_DIR:\$PATH\""
-  say ""
+  ok "PATH" "added $INSTALL_DIR in:$edited"
+  hint "open a new terminal, or run this once in this one:"
+  cmd "export PATH=\"$INSTALL_DIR:\$PATH\""
 elif [ "$on_path" = 0 ]; then
-  say "$INSTALL_DIR is already set up in your shell's startup file."
-  say "Open a new terminal to pick it up."
-  say ""
+  ok "PATH" "$INSTALL_DIR is already set up in your shell's startup file"
+  hint "open a new terminal to pick it up"
 fi
 if [ -n "$aliased" ]; then
-  say "Taught zsh to leave your prompts alone, in $aliased — so this works unquoted:"
-  say "    $BIN -p what is broken here?"
-  say ""
+  ok "zsh" "taught it to leave your prompts alone, in $aliased"
+  hint "so this works unquoted:"
+  cmd "$BIN -p what is broken here?"
 fi
-say "Then run:  $BIN"
+say ""
+printf '  %sRun it with%s  %s%s%s\n' "$dim" "$reset" "$bold" "$BIN" "$reset"
+say ""

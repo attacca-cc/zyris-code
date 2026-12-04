@@ -22,6 +22,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Expand-Archive and Invoke-WebRequest otherwise draw a progress banner over the top of the console,
+# on top of the rows below, and in Windows PowerShell it slows them down several times over.
+$ProgressPreference = 'SilentlyContinue'
 
 # A self-update hands us the install directory it read with Rust's canonicalize, which on Windows
 # is the extended-length form (\\?\C:\...). PowerShell's path cmdlets cannot parse that prefix:
@@ -46,6 +49,40 @@ $Bin   = 'zyris-code'
 # worse than one that exists on neither.
 $StaleAlias = 'zyris'
 
+# ── How it looks ─────────────────────────────────────────────────────────────
+#
+# **One account in marked rows**, with the marks and colours install.sh and the app use, so an
+# update reads as one thing. **ASCII marks**: half the fonts a Windows console ships with draw a
+# check mark as a box. `Write-Host -ForegroundColor` rather than escapes, because it colours on
+# every console, including one where VT processing is off.
+$Paint = -not $env:NO_COLOR
+
+function Write-Painted([string] $Text, [ConsoleColor] $Color, [switch] $NoNewline) {
+    if ($Paint) { Write-Host $Text -ForegroundColor $Color -NoNewline:$NoNewline }
+    else { Write-Host $Text -NoNewline:$NoNewline }
+}
+
+function Write-Row([string] $Mark, [ConsoleColor] $Color, [string] $Label, [string] $Detail) {
+    Write-Host '  ' -NoNewline
+    Write-Painted $Mark $Color -NoNewline
+    Write-Painted (' {0,-10} ' -f $Label) White -NoNewline
+    Write-Host $Detail
+}
+
+# A line under a row: an explanation dim, a command to type bright.
+function Write-Hint([string] $Text) { Write-Painted "    $Text" DarkGray }
+function Write-Command([string] $Text) { Write-Painted "      $Text" White }
+
+# **A clean line, not an error record.** The record PowerShell prints for a `throw` is five lines of
+# CategoryInfo around one sentence. Run with -File, exit 1 is what the app reads as a failed
+# update. Under `irm | iex` there is no script to leave, and `exit` would close the window somebody
+# typed into, so the error is thrown on instead.
+function Stop-Install([string] $Message) {
+    Write-Row 'x' Red 'error' $Message
+    if ($PSCommandPath) { exit 1 }
+    throw $Message
+}
+
 # ── Which build ──────────────────────────────────────────────────────────────
 $arch = switch ($env:PROCESSOR_ARCHITECTURE) {
     'AMD64' { 'x86_64' }
@@ -53,7 +90,7 @@ $arch = switch ($env:PROCESSOR_ARCHITECTURE) {
     default { $null }
 }
 if (-not $arch) {
-    throw "unsupported architecture: $env:PROCESSOR_ARCHITECTURE"
+    Stop-Install "unsupported architecture: $env:PROCESSOR_ARCHITECTURE"
 }
 $target  = "$arch-pc-windows-msvc"
 $archive = "$Bin-$target.zip"
@@ -100,9 +137,11 @@ function Get-Archive {
                     $filled = [int](28 * $percent / 100)
                     # `#` and `.`, because a block-drawing character is a box in half the fonts a
                     # Windows console ships with.
-                    $bar = ('#' * $filled) + ('.' * (28 - $filled))
                     $size = '{0,6:N1}/{1:N1} MB' -f ($done / 1MB), ($total / 1MB)
-                    Write-Host ("`r  [{0}] {1,3}%  {2}" -f $bar, $percent, $size) -NoNewline
+                    Write-Host "`r    " -NoNewline
+                    Write-Painted ('#' * $filled) Cyan -NoNewline
+                    Write-Painted ('.' * (28 - $filled)) DarkGray -NoNewline
+                    Write-Host (" {0,3}%  {1}" -f $percent, $size) -NoNewline
                 }
             }
         }
@@ -117,7 +156,14 @@ function Get-Archive {
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("zyris-code-" + [Guid]::NewGuid())
 New-Item -ItemType Directory -Path $tmp -Force | Out-Null
 try {
-    Write-Host "downloading $archive"
+    Write-Host ''
+    Write-Host '  ' -NoNewline
+    Write-Painted 'zyris-code' Cyan -NoNewline
+    Write-Painted ' installer' White
+    Write-Hint ("{0} - {1} - {2}" -f $(if ($Version) { $Version } else { 'latest' }), $target, $Dir)
+    Write-Host ''
+
+    Write-Row '>' Cyan 'download' $archive
     try {
         Get-Archive -Url "$base/$archive" -Path (Join-Path $tmp $archive)
     } catch {
@@ -130,7 +176,7 @@ try {
         Invoke-WebRequest -Uri "$base/SHA256SUMS" -OutFile $sums -UseBasicParsing
     } catch {
         $sums = $null
-        Write-Warning 'SHA256SUMS is missing from this release, skipping the checksum'
+        Write-Row '!' Yellow 'skipped' 'checksum: SHA256SUMS is missing from this release'
     }
     if ($sums) {
         $want = (Get-Content $sums | Where-Object { $_ -match "\s$([regex]::Escape($archive))$" } |
@@ -140,7 +186,7 @@ try {
         if ($got -ne $want.ToUpperInvariant()) {
             throw "checksum mismatch for $archive - refusing to install"
         }
-        Write-Host 'checksum ok'
+        Write-Row '+' Green 'verified' 'sha256 checksum'
     }
 
     # ── Install ──────────────────────────────────────────────────────────────
@@ -204,25 +250,31 @@ try {
         } catch { }
         if ($sameAsNew -or $sameAsOld) {
             Remove-Item $stale -Force -ErrorAction SilentlyContinue
-            Write-Host "removed the old $StaleAlias.exe; the command is $Bin"
+            Write-Row '+' Green 'removed' "the old $StaleAlias.exe; the command is $Bin"
         } else {
-            Write-Host "note: $stale was not placed by this installer and was left alone"
+            Write-Row '!' Yellow 'note' "$stale was not placed by this installer and was left alone"
         }
     }
 
-    Write-Host "installed to $Dir"
+    Write-Row '+' Green 'installed' (Join-Path $Dir "$Bin.exe")
 
     # ── PATH ─────────────────────────────────────────────────────────────────
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     $onPath = ($userPath -split ';' | Where-Object { $_ -and ($_.TrimEnd('\') -ieq $Dir.TrimEnd('\')) })
 
-    if ($onPath) {
+    if ($NoModifyPath) {
+        # **An update passes this**, and somebody already running it needs no telling how to start
+        # it -- only, if it is so, that the directory is not where their shell looks.
+        if (-not $onPath) {
+            Write-Row '!' Yellow 'not found' "$Dir is not on your PATH. Add it yourself:"
+            Write-Command "[Environment]::SetEnvironmentVariable('Path', `"$Dir;`$env:Path`", 'User')"
+        }
+    } elseif ($onPath) {
         Write-Host ''
-        Write-Host "Run it with:  $Bin"
-    } elseif ($NoModifyPath) {
+        Write-Host '  ' -NoNewline
+        Write-Painted 'Run it with  ' DarkGray -NoNewline
+        Write-Painted $Bin White
         Write-Host ''
-        Write-Host "$Dir is not on your PATH. Add it yourself:"
-        Write-Host "    [Environment]::SetEnvironmentVariable('Path', `"$Dir;`$env:Path`", 'User')"
     } else {
         # **User scope, not machine.** Machine scope needs elevation and would change PATH for
         # everyone on the box for the sake of one account's tool.
@@ -231,12 +283,16 @@ try {
         # The line above only reaches processes started afterwards, so this session gets it too —
         # otherwise `zyris-code` fails right after an install that said it succeeded.
         $env:Path = "$env:Path;$Dir"
+        Write-Row '+' Green 'PATH' "added $Dir"
+        Write-Hint 'open a new terminal to pick it up everywhere'
         Write-Host ''
-        Write-Host "Added $Dir to your PATH."
-        Write-Host 'Open a new terminal to pick it up everywhere.'
+        Write-Host '  ' -NoNewline
+        Write-Painted 'Run it with  ' DarkGray -NoNewline
+        Write-Painted $Bin White
         Write-Host ''
-        Write-Host "Then run:  $Bin"
     }
+} catch {
+    Stop-Install $_.Exception.Message
 } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
