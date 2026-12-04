@@ -120,6 +120,8 @@ pub enum Frame {
         usage: Option<crate::usage::Usage>,
         title: Option<String>,
     },
+    /// An artifact the person opened, fetched and made ready to read (`open_artifact`).
+    Document(Box<(String, String, String)>),
     /// The goal and the artifacts for the sidebar, polled with the usage and tagged the same way.
     /// Boxed: it is rare, and every key press pays for the widest variant.
     Sidebar(Box<crate::sidebar::Fetched>),
@@ -3196,6 +3198,11 @@ fn apply_frame(state: &mut State, frame: &Frame) {
         // The background polling result. No value means the server did not answer — pass
         // over it quietly.
         Frame::Sidebar(fetched) => state.sidebar.take((**fetched).clone()),
+        Frame::Document(doc) => {
+            let (title, link, markdown) = &**doc;
+            let body = crate::markdown::render(markdown, DOCUMENT_WIDTH);
+            state.panel = Some(crate::panel::document(title, link, body));
+        }
         Frame::Poll { usage, title } => {
             if let Some(u) = usage {
                 if u != &state.usage {
@@ -4202,6 +4209,75 @@ fn open_url(url: &str) -> std::io::Result<()> {
         return Err(std::io::Error::other("not a web or mail link"));
     };
     crate::artifact::open_with_os(url.as_ref())
+}
+
+/// How wide an artifact is laid out in its panel.
+const DOCUMENT_WIDTH: u16 = 76;
+
+/// Opens what a click landed on: an artifact the in-app way, anything else as a link.
+fn open_target(
+    state: &mut State,
+    url: &str,
+    api: &Arc<AttaccaApiClient>,
+    peering: Option<&crate::peering::Peering>,
+    tx: &mpsc::UnboundedSender<(Option<Origin>, Action)>,
+) {
+    match (url.strip_prefix(crate::widgets::ARTIFACT_LINK), peering) {
+        (Some(id), Some(peering)) => open_artifact(state, id, api, peering, tx),
+        _ => open_link(state, url),
+    }
+}
+
+/// An artifact opens by its kind (user decision, 2026-12-05): markdown is fetched over p2p and read
+/// in a panel, a picture is fetched and handed to the OS's own viewer, anything else is its web
+/// view. **A fetch that fails falls back to the web view and says so** — the person asked to see
+/// it, and there is always somewhere it can be seen.
+fn open_artifact(
+    state: &mut State,
+    id: &str,
+    api: &Arc<AttaccaApiClient>,
+    peering: &crate::peering::Peering,
+    tx: &mpsc::UnboundedSender<(Option<Origin>, Action)>,
+) {
+    use crate::artifact::Kind;
+    let link = crate::artifact::link_for(id);
+    let Some(found) = state.sidebar.artifacts.iter().find(|a| a.id == id) else {
+        return open_link(state, &link);
+    };
+    let kind = Kind::of(&found.content_type, &found.name);
+    if kind == Kind::Other {
+        return open_link(state, &link);
+    }
+    let title = found.title.clone().unwrap_or_else(|| found.name.clone());
+    let (api, peering, tx, id, lang) =
+        (Arc::clone(api), peering.clone(), tx.clone(), id.to_string(), state.lang);
+    tokio::spawn(async move {
+        let fetched = peering.fetch(&api, &id).await;
+        let shown = match (fetched, kind) {
+            (Ok(path), Kind::Image) => {
+                crate::artifact::open_with_os(path.as_os_str()).map(|_| None)
+            }
+            (Ok(path), _) => tokio::fs::read_to_string(&path).await.map(|text| {
+                Some(Frame::Document(Box::new((
+                    title,
+                    link.clone(),
+                    crate::artifact::prepare_markdown(&text, &link),
+                ))))
+            }),
+            (Err(e), _) => Err(std::io::Error::other(format!("{e:#}"))),
+        };
+        let frame = match shown {
+            Ok(frame) => frame,
+            Err(e) => {
+                tracing::warn!(error = %e, artifact = %id, "could not fetch an artifact");
+                let _ = open_url(&link);
+                Some(Frame::Notice(lang.artifact_fell_back(&link)))
+            }
+        };
+        if let Some(frame) = frame {
+            let _ = tx.send((None, Action::Frame(frame)));
+        }
+    });
 }
 
 /// Opens a link and says so when nothing would — for both loops, and both ways in (a click, and
@@ -5285,6 +5361,9 @@ async fn run_inner(
     };
 
     let mut api = api;
+    // **Receiving artifacts over p2p**, started once and following every reconnect itself.
+    let peering =
+        crate::peering::dir().map(|dir| crate::peering::Peering::spawn(dir, api_rx.clone()));
     state.connected = true;
     state.ever_connected = true;
     // **Keep "connecting…" from freezing on the screen.** Always redraw once attached —
@@ -5534,7 +5613,9 @@ async fn run_inner(
                         // **A Ctrl+click on a link opens it in the OS browser.** Opening is
                         // I/O, so it happens here — `apply` ignores the action. Spawned so
                         // the loop is not blocked on the browser.
-                        Action::OpenLink(url) => open_link(&mut state, url),
+                        Action::OpenLink(url) => {
+                            open_target(&mut state, url, &api, peering.as_ref(), &tx)
+                        }
                         // **The list opens empty and fills itself.** Fetching it here would
                         // hold keys and drawing until the server answered, so the box goes up
                         // saying "loading…" and a task sends the rows in.
@@ -5627,7 +5708,7 @@ async fn run_inner(
                     if matches!(action, Action::Release) {
                         copy_out(&mut state);
                         if let Some(url) = state.link_out.take() {
-                            open_link(&mut state, &url);
+                            open_target(&mut state, &url, &api, peering.as_ref(), &tx);
                         }
                     }
 

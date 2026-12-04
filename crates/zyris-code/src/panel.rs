@@ -979,6 +979,14 @@ pub fn skills(lang: Lang, skills: &[SkillInfo]) -> Panel {
     Panel::new(lang.title_skills().into(), lines)
 }
 
+/// An artifact, read in the app: its title, the line to its web view, and the body.
+pub fn document(title: &str, link: &str, body: Vec<Line<'static>>) -> Panel {
+    let mut lines =
+        vec![Line::from(Span::styled(link.to_string(), theme::muted())), Line::default()];
+    lines.extend(body);
+    Panel::new(title.to_string(), lines)
+}
+
 /// The `/account` panel — who this node is attached as. Carries a logout button
 /// so the action is one Tab + Enter away instead of remembering the command.
 pub fn account(

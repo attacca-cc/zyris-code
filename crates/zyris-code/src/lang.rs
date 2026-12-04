@@ -1816,6 +1816,12 @@ impl Lang {
         }
     }
     // ── Sidebar
+    pub fn artifact_fell_back(self, link: &str) -> String {
+        match self {
+            Lang::Ko => format!("파일을 받지 못해 웹 링크를 엽니다: {link}"),
+            Lang::En => format!("Could not fetch the file; opening its web link: {link}"),
+        }
+    }
     pub fn sidebar_subagents(self) -> &'static str {
         self.pick("서브 에이전트", "Subagents")
     }
