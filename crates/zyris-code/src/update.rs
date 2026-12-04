@@ -454,11 +454,14 @@ pub async fn at_launch(policy: Policy) -> Option<String> {
     match step(policy, found.as_deref(), env!("CARGO_PKG_VERSION")) {
         Step::Stay => None,
         Step::Tell(tag) => Some(tag),
+        // `carry_out` only comes back when the handover did not happen.
         Step::Install(tag) => match carry_out(&tag).await {
-            // Unreachable on success: `relaunch` does not return. Failing, it falls through to the
-            // screen with the tag, so `/update` can be tried by hand instead of nothing being said.
-            Ok(()) => None,
-            Err(_) => Some(tag),
+            // Nothing was installed: the screen says the release exists, so `/update` can be tried.
+            Stopped::NotInstalled => Some(tag),
+            // **Installed, only not restarted: nothing to announce.** Saying a newer release is out
+            // sent somebody to `/update`, which installed the same release again and failed the
+            // same way (reported 2026-12-05). The next launch is already the new version.
+            Stopped::NotRestarted => None,
         },
     }
 }
@@ -486,20 +489,20 @@ pub async fn install_now() {
         say(Tone::Good, lang.update_current());
         return;
     }
-    let _ = carry_out(&tag).await;
+    carry_out(&tag).await;
 }
 
 /// Say what is happening, install, and hand the terminal to the new version.
 ///
 /// **It says so before it starts.** Fetching and checking a release is seconds of nothing, and a
 /// terminal that went quiet right after a command is one somebody reaches for Ctrl+C in.
-async fn carry_out(tag: &str) -> anyhow::Result<()> {
+async fn carry_out(tag: &str) -> Stopped {
     let lang = lang::current();
     crate::cli::say("");
     say(Tone::Busy, &lang.update_installing_from(env!("CARGO_PKG_VERSION"), tag));
     if let Err(e) = install(tag).await {
         warn(Tone::Bad, &lang.update_failed(&e.to_string()));
-        return Err(e);
+        return Stopped::NotInstalled;
     }
     crate::cli::say("");
     say(Tone::Again, &lang.update_restarting(tag));
@@ -510,9 +513,15 @@ async fn carry_out(tag: &str) -> anyhow::Result<()> {
             // Installed, but this process could not become the new one. Saying so is the whole
             // difference between "run it again" and a version number that never changes.
             warn(Tone::Note, &lang.update_installed_not_started(&e.to_string()));
-            Err(e)
+            Stopped::NotRestarted
         }
     }
+}
+
+/// Where an update stopped, when it did not end in the new version.
+enum Stopped {
+    NotInstalled,
+    NotRestarted,
 }
 
 /// What a line of the update's own account is saying, which picks its mark and colour.

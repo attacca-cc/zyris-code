@@ -137,11 +137,11 @@ function Get-Archive {
                     $filled = [int](28 * $percent / 100)
                     # `#` and `.`, because a block-drawing character is a box in half the fonts a
                     # Windows console ships with.
-                    $size = '{0,6:N1}/{1:N1} MB' -f ($done / 1MB), ($total / 1MB)
-                    Write-Host "`r    " -NoNewline
+                    $size = '{0,5:N1} / {1:N1} MB' -f ($done / 1MB), ($total / 1MB)
+                    Write-Host "`r    [" -NoNewline
                     Write-Painted ('#' * $filled) Cyan -NoNewline
                     Write-Painted ('.' * (28 - $filled)) DarkGray -NoNewline
-                    Write-Host (" {0,3}%  {1}" -f $percent, $size) -NoNewline
+                    Write-Host ("] {0,3}%  {1}" -f $percent, $size) -NoNewline
                 }
             }
         }
