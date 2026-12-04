@@ -62,6 +62,54 @@ pub fn safe_url(url: &str) -> Option<&str> {
     matches!(scheme.as_str(), "http" | "https" | "mailto").then_some(url)
 }
 
+/// `text` cut at the bare `http://` and `https://` addresses in it: each piece, and the address
+/// when the piece is one.
+///
+/// An address runs to the first blank, quote, angle bracket or non-ASCII character — `…com에서`
+/// ends at the Hangul — and gives back the punctuation a sentence put after it, a closing bracket
+/// included unless the address opened one.
+fn bare_urls(text: &str) -> Vec<(&str, Option<&str>)> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = ["https://", "http://"].iter().filter_map(|s| rest.find(s)).min() {
+        let tail = &rest[at..];
+        let end = tail
+            .find(|c: char| !c.is_ascii_graphic() || matches!(c, '<' | '>' | '"' | '`'))
+            .unwrap_or(tail.len());
+        let mut url = &tail[..end];
+        loop {
+            let unopened = |close: char, open: char| {
+                url.ends_with(close) && url.matches(close).count() > url.matches(open).count()
+            };
+            let cut = url.ends_with(['.', ',', ';', ':', '!', '?', '\'', '*', '_', '~'])
+                || unopened(')', '(')
+                || unopened(']', '[');
+            if !cut {
+                break;
+            }
+            url = &url[..url.len() - 1];
+        }
+        // Part of a longer word (`xhttp://`), or nothing after the slashes: not an address.
+        let glued = rest[..at].chars().next_back().is_some_and(char::is_alphanumeric);
+        let named = url.split_once("://").is_some_and(|(_, host)| !host.is_empty());
+        if glued || !named || safe_url(url).is_none() {
+            let skip = at + "http".len();
+            out.push((&rest[..skip], None));
+            rest = &rest[skip..];
+            continue;
+        }
+        if at > 0 {
+            out.push((&rest[..at], None));
+        }
+        out.push((url, Some(url)));
+        rest = &tail[url.len()..];
+    }
+    if !rest.is_empty() {
+        out.push((rest, None));
+    }
+    out
+}
+
 /// A link on one output line, in that line's display columns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Link {
@@ -156,7 +204,9 @@ pub fn render_rich(src: &str, width: u16) -> Rendered {
     }
 
     let parser = Parser::new_ext(src, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES);
-    for event in parser {
+    // Merged, because the parser hands a run of text over in pieces wherever a `_` or `*` might
+    // have opened emphasis — and an address cut there is not an address (`bare_urls`).
+    for event in pulldown_cmark::TextMergeStream::new(parser) {
         match event {
             Event::Start(Tag::Heading { .. }) => {
                 styles.push(style);
@@ -377,8 +427,22 @@ pub fn render_rich(src: &str, width: u16) -> Rendered {
                     tb.cell.push_str(&t);
                 }
             }
-            Event::Text(t) => {
+            Event::Text(t) if cur_link.is_some() => {
                 buf.push(Piece { span: Span::styled(t.to_string(), style), url: cur_link.clone() })
+            }
+            // **A bare address is a link too.** Agents print `https://…` as it is far more often
+            // than they wrap it in `[text](url)`, and to a reader both are an address to click.
+            Event::Text(t) => {
+                for (piece, url) in bare_urls(&t) {
+                    let style = match url {
+                        Some(_) => style.fg(theme::link()).add_modifier(Modifier::UNDERLINED),
+                        None => style,
+                    };
+                    buf.push(Piece {
+                        span: Span::styled(piece.to_string(), style),
+                        url: url.map(str::to_string),
+                    });
+                }
             }
             Event::SoftBreak | Event::HardBreak => {
                 buf.push(Piece { span: Span::styled(" ", style), url: cur_link.clone() })
@@ -1038,11 +1102,25 @@ mod tests {
         }
     }
 
-    /// A bare URL in plain text is not a link — only `[text](url)` and autolinks are.
+    /// **A bare address is a link**, cut where the address ends and not where the word does.
     #[test]
-    fn a_bare_url_in_plain_text_is_not_a_link() {
-        let r = render_rich("가 https://example.com 나", 40);
-        assert!(r.links.iter().all(|l| l.is_empty()), "{r:?}");
+    fn a_bare_url_in_plain_text_is_a_link() {
+        let urls = |src: &str| -> Vec<String> {
+            render_rich(src, 200).links.into_iter().flatten().map(|l| l.url).collect()
+        };
+        assert_eq!(urls("가 https://example.com 나"), ["https://example.com"]);
+        assert_eq!(urls("see (https://a.io/x_y?q=1&r=2)."), ["https://a.io/x_y?q=1&r=2"]);
+        assert_eq!(
+            urls("https://ko.wikipedia.org/wiki/A_(b)에서"),
+            ["https://ko.wikipedia.org/wiki/A_(b)"]
+        );
+        assert_eq!(urls("http://a.b, https://c.d!"), ["http://a.b", "https://c.d"]);
+        assert!(urls("https:// and xhttps://a.b").is_empty());
+        // Inside code it is code.
+        assert!(urls("`https://a.b`").is_empty());
+        // The text itself is untouched.
+        let r = render_rich("가 https://example.com 나", 200);
+        assert_eq!(plain(&r.lines), ["가 https://example.com 나"]);
     }
 
     /// Fullwidth is 2 columns. Counting by bytes or chars goes wrong for Korean.

@@ -250,7 +250,9 @@ fn slice_cols_keeping(row: &str, from: usize, to: usize, keep_tail: bool) -> Str
         if col >= to {
             break;
         }
-        if col >= from {
+        // **A glyph is taken when any of its cells is.** A drag that began on the right half of a
+        // wide one — half of all drags over Hangul — highlighted that half and left the glyph out.
+        if col + w.max(1) > from {
             out.push_str(g);
         }
         col += w;
@@ -264,6 +266,15 @@ fn slice_cols_keeping(row: &str, from: usize, to: usize, keep_tail: bool) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A drag begun on the right half of a wide glyph takes the glyph**, as one ending on its
+    /// left half always did.
+    #[test]
+    fn a_wide_glyph_is_taken_from_either_half() {
+        assert_eq!(slice_cols("안녕", 1, 4), "안녕");
+        assert_eq!(slice_cols("안녕", 2, 3), "녕");
+        assert_eq!(slice_cols("abc", 1, 2), "b");
+    }
 
     fn rows() -> Vec<String> {
         vec![

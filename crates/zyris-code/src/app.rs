@@ -303,6 +303,8 @@ pub enum Action {
     /// Put the selection on the clipboard (`Ctrl+C` over a selection, `Ctrl+Shift+C` always).
     /// I/O only, like `Repaint` — the generic rule in `apply` then drops the highlight.
     Copy,
+    /// Put the enrollment code on the clipboard (`c` in its window). I/O only.
+    CopyCode,
     /// Read the system clipboard and paste it (`Ctrl+V`). I/O only; it comes back as a `Paste`.
     PasteClipboard,
     /// Redraw the whole screen. Changes no state at all — only the I/O side handles it.
@@ -554,6 +556,8 @@ pub struct State {
     /// moving must not count as a click. Overwritten by the next press, read when the button
     /// comes up (`Release`).
     pub press_cannot_click: bool,
+    /// A link a plain click landed on, for the I/O side to open (`open_link`).
+    pub link_out: Option<String>,
     /// When the last press landed and where — a second one on the same row within [`DOUBLE_CLICK`]
     /// is a double click, and it takes that row.
     pub last_press: Option<(Instant, u16, u16)>,
@@ -834,6 +838,7 @@ impl Default for State {
             selection_stale: false,
             dragging: false,
             press_cannot_click: false,
+            link_out: None,
             last_press: None,
             click_flipped: None,
             screen: Vec::new(),
@@ -1149,6 +1154,12 @@ impl State {
         Some((self.view_top + row, (x - ox) as usize))
     }
 
+    /// The conversation line under a cell, `None` off it **or under something laid over it** — a
+    /// drag begun on a window must not be anchored to the text scrolling behind the window.
+    fn conversation_row(&self, x: u16, y: u16) -> Option<usize> {
+        self.content_at(x, y).filter(|_| !covered(self)).map(|(row, _)| row)
+    }
+
     /// Whether the highlight lies entirely inside the conversation.
     ///
     /// **Only the conversation scrolls.** Below it sit the activity line, the input and the bars,
@@ -1156,10 +1167,12 @@ impl State {
     /// piece, and half of it sliding out from under the other half reads as a rendering fault.
     pub fn drag_can_scroll(&self) -> bool {
         let top = self.view_origin.1 as usize;
-        self.drag.is_some_and(|drag| {
-            let ((r0, _), (r1, _)) = drag.ordered();
-            r0 >= top && r1 < top + self.view_height
-        })
+        // A highlight on something laid over the conversation does not ride what is under it.
+        !covered(self)
+            && self.drag.is_some_and(|drag| {
+                let ((r0, _), (r1, _)) = drag.ordered();
+                r0 >= top && r1 < top + self.view_height
+            })
     }
 
     /// **What the highlight covers, as text.** One place, because the colour on the cells and the
@@ -1182,7 +1195,9 @@ impl State {
     /// Where row `row` of the screen's own text starts — the conversation's record where it has one.
     pub fn body_of(&self, row: usize) -> u16 {
         let top = self.view_origin.1 as usize;
-        if row >= top && row - top < self.view_body.len() {
+        // **Not under an overlay.** The rows a window covers still have the hidden conversation's
+        // record, and reading the window's text by it dropped line breaks and clipped its start.
+        if !covered(self) && row >= top && row - top < self.view_body.len() {
             return self.view_body[row - top];
         }
         self.screen.get(row).map_or(0, |line| crate::selection::body_start(line) as u16)
@@ -1567,6 +1582,11 @@ pub fn on_key(state: &State, key: KeyEvent) -> Vec<Action> {
             // code but restarting. Being attached is what makes there be something behind it.
             KeyCode::Esc if !state.connected => vec![Action::Quit],
             KeyCode::Esc => vec![Action::EnrollClose],
+            // **The code, without the mouse.** Dragging across it depends on the terminal handing
+            // the mouse over; a key does not. Copying is the one thing safe to bind here — the
+            // window can come up under somebody mid-sentence, and a stray letter must not open a
+            // browser.
+            KeyCode::Char('c') if !ctrl => vec![Action::CopyCode],
             _ => vec![],
         };
     }
@@ -2161,7 +2181,19 @@ pub fn apply(state: &mut State, action: &Action) {
     // (`on_key`), so its arming is too; a frame is the server's news, never a keystroke.
     let forms_have_it = state.enroll.is_none()
         && state.asking.is_none()
-        && !matches!(action, Action::Frame(_) | Action::ArmQuit | Action::Quit);
+        // Nor is the pointer: swallowed here, nothing on a form could be dragged across — and the
+        // GitHub screen shows a device code that has to be copied.
+        && !matches!(
+            action,
+            Action::Frame(_)
+                | Action::ArmQuit
+                | Action::Quit
+                | Action::Press(..)
+                | Action::ActivatingPress(..)
+                | Action::DragTo(..)
+                | Action::Release
+                | Action::Wheel(_)
+        );
 
     // **With the GitHub screen open, keys belong to it.** Only the reviewer row takes text — the
     // person's row is a button, so a keystroke there is not swallowed into an invisible field.
@@ -2453,13 +2485,16 @@ pub fn apply(state: &mut State, action: &Action) {
                 };
                 state.drag = Some(drag);
                 state.drag_top = state.view_top;
-                state.drag_anchor = state.content_at(*x, *y).map(|(row, _)| row);
+                state.drag_anchor = state.conversation_row(*x, *y);
                 // **Not a drag.** The row itself is what was asked for, so a pointer moving
                 // afterwards does not stretch the selection over the lines below.
                 state.dragging = false;
                 state.press_cannot_click = true;
+                // The row and nothing around it: a window's border is not part of its line, and
+                // that is what came with the enrollment code.
                 let text = state.selected_text(&drag);
-                state.selection = (!text.trim().is_empty()).then_some(text);
+                let text = text.trim().trim_matches('│').trim();
+                state.selection = (!text.is_empty()).then(|| text.to_string());
                 return;
             }
             state.click_flipped = None;
@@ -2475,7 +2510,7 @@ pub fn apply(state: &mut State, action: &Action) {
             // down the anchor can follow that line and leave the pointer's end where the pointer
             // is. `None` off the conversation — the bars and the input do not scroll, so there is
             // nothing for an anchor there to follow.
-            state.drag_anchor = state.content_at(*x, *y).map(|(row, _)| row);
+            state.drag_anchor = state.conversation_row(*x, *y);
             state.dragging = true;
             // **Whether this press may still turn out to be a click.** Read when the button comes
             // up; the next press overwrites it. See `Action::ActivatingPress`.
@@ -2488,28 +2523,38 @@ pub fn apply(state: &mut State, action: &Action) {
             if let Some(drag) = state.drag.as_mut() {
                 drag.to = (*y as usize, *x as usize);
             }
-            if let Some(drag) = state.drag {
-                if !drag.is_click() {
-                    // Plain text is built **only here.** Building it every frame gets
-                    // heavier in proportion to the screen — a drag runs at hand speed,
-                    // so building it then is enough. The text comes from the last drawn
-                    // frame, so any visible text — even the enrollment code — is copyable.
-                    let text = state.selected_text(&drag);
-                    state.selection = (!text.trim().is_empty()).then_some(text);
-                }
-            }
+            // **The words are not built per sample.** A mouse reports hundreds of times a second
+            // and the text is only read when the button comes up (`Release`) or a key asks for it
+            // — the next frame rebuilds it from the screen it draws (`selection_stale`).
+            state.selection_stale = true;
         }
         Action::Release => {
             state.dragging = false;
             // **The range stays.** It has to be possible to see how far the selection went.
             // Exporting to the clipboard is I/O and does not happen here — `run` does it.
             let Some(drag) = state.drag else { return };
+            // The words under the highlight, from the last drawn frame — so any visible text,
+            // even the enrollment code, is copyable.
+            if !drag.is_click() {
+                let text = state.selected_text(&drag);
+                state.selection = (!text.trim().is_empty()).then_some(text);
+            }
             // **Not every press is allowed to become a click.** The one that came with the click
             // that focused this window is a drag and nothing else (see `Action::ActivatingPress`).
             // **A click on something laid over the conversation is not a click on it.** The rows
             // and the activity line underneath are hidden, and folding one of them is a change
             // nobody could see being made. The drag itself still stands: everything on screen,
             // the enrolment code included, is there to be copied.
+            // **A click on a link opens it**, on a window laid over the conversation too — the
+            // enrollment address is one. Ctrl+click still does; a plain click is what people try
+            // first, and Terminal.app keeps Ctrl+click for its own menu.
+            if drag.is_click() && !state.press_cannot_click {
+                if let Some(url) = state.link_at(drag.from.1 as u16, drag.from.0 as u16) {
+                    state.drag = None;
+                    state.link_out = Some(url);
+                    return;
+                }
+            }
             if drag.is_click() && !state.press_cannot_click && !covered(state) {
                 // **A click on the activity line opens or folds the todo list.** Only when there
                 // is one to show — on every other line that row is ordinary text, and taking the
@@ -2624,7 +2669,11 @@ pub fn apply(state: &mut State, action: &Action) {
         }
         // Repainting is the screen's business alone. No state changes, so there is nothing
         // to do here.
-        Action::Repaint | Action::Suspend | Action::Copy | Action::PasteClipboard => {}
+        Action::Repaint
+        | Action::Suspend
+        | Action::Copy
+        | Action::CopyCode
+        | Action::PasteClipboard => {}
         // **The box goes up empty and the rows arrive later.** The I/O side only starts the
         // fetch; it no longer waits for it, so putting the placeholder here is safe (`apply`
         // runs after that arm) and it is what makes ← respond the instant it is pressed.
@@ -4110,6 +4159,14 @@ fn clipboard_key(state: &mut State, action: &Action, tx: &mpsc::UnboundedSender<
             };
             state.set_status(said);
         }
+        Action::CopyCode => {
+            let Some(code) = state.enroll.as_ref().map(|view| view.code.clone()) else { return };
+            let said = match crate::clipboard::export(&code, state.caps.osc52) {
+                true => state.lang.copied(),
+                false => state.lang.copy_not_sent(),
+            };
+            state.set_status(said);
+        }
         // **Off the loop**: the clipboard tool is a process, and a slow one must not hold keys.
         Action::PasteClipboard => {
             let (tx, lang) = (tx.clone(), state.lang);
@@ -4164,6 +4221,15 @@ fn open_url(url: &str) -> std::io::Result<()> {
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
     std::thread::spawn(move || child.wait());
     Ok(())
+}
+
+/// Opens a link and says so when nothing would — for both loops, and both ways in (a click, and
+/// Ctrl+click).
+fn open_link(state: &mut State, url: &str) {
+    if let Err(e) = open_url(url) {
+        tracing::warn!(error = %e, url, "could not open link");
+        state.set_status(state.lang.link_not_opened());
+    }
 }
 
 /// The backstop for the kitty question, for a terminal that answers **neither** of the two
@@ -5167,12 +5233,20 @@ async fn run_inner(
                         }
                         let released = actions.iter().any(|a| matches!(a, Action::Release));
                         for action in actions {
+                            // **The enrollment address opens from here too.** This loop used to
+                            // hand the action to `apply`, which does nothing with it.
+                            if let Action::OpenLink(url) = &action {
+                                open_link(&mut state, url);
+                            }
                             apply(&mut state, &action);
                         }
                         // Releasing exports what was selected, the same as in the main loop —
                         // on the release only, not on every motion sample of the drag.
                         if released {
                             copy_out(&mut state);
+                            if let Some(url) = state.link_out.take() {
+                                open_link(&mut state, &url);
+                            }
                         }
                     }
                     // Coming back to the window, redraw without clearing — the same trick the
@@ -5475,12 +5549,7 @@ async fn run_inner(
                         // **A Ctrl+click on a link opens it in the OS browser.** Opening is
                         // I/O, so it happens here — `apply` ignores the action. Spawned so
                         // the loop is not blocked on the browser.
-                        Action::OpenLink(url) => {
-                            if let Err(e) = open_url(url) {
-                                tracing::warn!(error = %e, url, "could not open link");
-                                state.set_status(state.lang.link_not_opened());
-                            }
-                        }
+                        Action::OpenLink(url) => open_link(&mut state, url),
                         // **The list opens empty and fills itself.** Fetching it here would
                         // hold keys and drawing until the server answered, so the box goes up
                         // saying "loading…" and a task sends the rows in.
@@ -5536,7 +5605,7 @@ async fn run_inner(
                             repaint(terminal);
                         }
                         Action::Suspend => suspend(terminal, state.caps),
-                        Action::Copy | Action::PasteClipboard => {
+                        Action::Copy | Action::CopyCode | Action::PasteClipboard => {
                             clipboard_key(&mut state, &action, &tx)
                         }
                         // **A gesture is drawn by the frame tick, not once per event.** The wheel
@@ -5572,6 +5641,9 @@ async fn run_inner(
                     // transcript. The in-app clipboard is filled either way.
                     if matches!(action, Action::Release) {
                         copy_out(&mut state);
+                        if let Some(url) = state.link_out.take() {
+                            open_link(&mut state, &url);
+                        }
                     }
 
                     // Slash commands. `run_command` finishes the pure part, and only what
@@ -9378,6 +9450,63 @@ mod tests {
         assert!(s.selection.is_none(), "no selection was made");
     }
 
+    /// **`c` in the enrollment window asks for the code**, and nothing else there is bound.
+    #[test]
+    fn the_enroll_window_copies_its_code_on_a_key() {
+        let mut s = state();
+        s.enroll = Some(EnrollView {
+            code: "ABCD-1234".into(),
+            uri: "https://example.com/device".into(),
+            expires_at: Instant::now() + Duration::from_secs(60),
+            phase: EnrollPhase::Waiting,
+        });
+        assert_eq!(on_key(&s, key(KeyCode::Char('c'), KeyModifiers::NONE)), vec![Action::CopyCode]);
+        assert_eq!(on_key(&s, key(KeyCode::Char('o'), KeyModifiers::NONE)), vec![]);
+    }
+
+    /// **A plain click on a link asks for it to be opened**, and starts no selection.
+    #[test]
+    fn a_click_on_a_link_opens_it() {
+        let mut s = state();
+        s.screen_links =
+            vec![ScreenLink { row: 3, start: 2, end: 9, url: "https://example.com/".into() }];
+        apply(&mut s, &Action::Press(4, 3));
+        apply(&mut s, &Action::Release);
+        assert_eq!(s.link_out.as_deref(), Some("https://example.com/"));
+        assert!(s.drag.is_none());
+        // A drag across it is a selection, not a click.
+        let mut s = state();
+        s.screen_links =
+            vec![ScreenLink { row: 3, start: 2, end: 9, url: "https://example.com/".into() }];
+        apply(&mut s, &Action::Press(4, 3));
+        apply(&mut s, &Action::DragTo(8, 3));
+        apply(&mut s, &Action::Release);
+        assert!(s.link_out.is_none());
+    }
+
+    /// **A form does not swallow the pointer**: what it shows can be dragged across and copied.
+    #[test]
+    fn a_drag_over_a_form_still_selects() {
+        let mut s = state();
+        s.new_project = Some(crate::newproject::Form::new());
+        s.screen = vec!["│ ABCD-1234 │".to_string()];
+        apply(&mut s, &Action::Press(2, 0));
+        apply(&mut s, &Action::DragTo(10, 0));
+        apply(&mut s, &Action::Release);
+        assert_eq!(s.selection.as_deref(), Some("ABCD-1234"));
+    }
+
+    /// **A double click on a window's row takes the text, not the border around it.**
+    #[test]
+    fn a_double_click_leaves_the_border_out() {
+        let mut s = state();
+        s.screen = vec!["      │   ABCD-1234   │".to_string()];
+        apply(&mut s, &Action::Press(12, 0));
+        apply(&mut s, &Action::Release);
+        apply(&mut s, &Action::Press(12, 0));
+        assert_eq!(s.selection.as_deref(), Some("ABCD-1234"));
+    }
+
     /// The drag extracts from the last drawn screen, not from the conversation alone — the
     /// enrollment code and the status line are selectable too.
     #[test]
@@ -9387,6 +9516,8 @@ mod tests {
             vec!["first row".to_string(), "second row".to_string(), "세 번째 줄".to_string()];
         apply(&mut s, &Action::Press(0, 0));
         apply(&mut s, &Action::DragTo(4, 2));
+        // Read when the button comes up, not on every sample of the motion.
+        apply(&mut s, &Action::Release);
         assert_eq!(s.selection.as_deref(), Some("first row\nsecond row\n세 번"));
     }
 

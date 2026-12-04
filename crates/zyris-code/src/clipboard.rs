@@ -46,10 +46,17 @@ fn tools(
     read: bool,
 ) -> Vec<(&'static str, &'static [&'static str])> {
     let set = |k: &str| env(k).is_some_and(|v| !v.is_empty());
-    if set("SSH_CONNECTION") || set("SSH_TTY") {
-        return Vec::new();
-    }
     let mut out: Vec<(&'static str, &'static [&'static str])> = Vec::new();
+    // **Inside tmux, tmux is asked first — over SSH too.** By default it drops an application's
+    // OSC 52 and passes nothing through, so both sequences `export` writes went nowhere and
+    // nothing said so. `load-buffer -w` has tmux set the clipboard of the terminal it is shown
+    // in, which is the one at the keyboard. Writing only: its buffer is not the clipboard.
+    if set("TMUX") && !read {
+        out.push(("tmux", &["load-buffer", "-w", "-"]));
+    }
+    if set("SSH_CONNECTION") || set("SSH_TTY") {
+        return out;
+    }
     if cfg!(windows) {
         out.push(if read {
             (
@@ -122,6 +129,7 @@ pub fn read() -> Option<String> {
 fn through_a_tool(text: &str) -> bool {
     use std::process::{Command, Stdio};
     let env = |k: &str| std::env::var(k).ok();
+    let mut sent = false;
     for (program, args) in tools(&env, cfg!(target_os = "macos"), false) {
         let spawned = Command::new(program)
             .args(args)
@@ -131,15 +139,20 @@ fn through_a_tool(text: &str) -> bool {
             .spawn();
         let Ok(mut child) = spawned else { continue };
         let bytes = text.as_bytes().to_vec();
+        // tmux is asked as well as the desktop's tool, not instead: before 3.2 it has no `-w`.
+        let also = program == "tmux";
         std::thread::spawn(move || {
             if let Some(mut stdin) = child.stdin.take() {
                 let _ = stdin.write_all(&bytes);
             }
             let _ = child.wait();
         });
-        return true;
+        sent = true;
+        if !also {
+            break;
+        }
     }
-    false
+    sent
 }
 
 /// Puts `text` on the system clipboard by every route that can reach it, and says whether any
@@ -206,6 +219,11 @@ mod tests {
         assert!(names(&[], false).is_empty(), "no desktop, no tool");
         assert!(names(&[("DISPLAY", ":0"), ("SSH_CONNECTION", "a b c d")], false).is_empty());
         assert!(names(&[("SSH_TTY", "/dev/pts/1")], true).is_empty());
+        // tmux reaches the terminal at the keyboard from either side of an SSH hop.
+        assert_eq!(
+            names(&[("TMUX", "/tmp/tmux-1/default,1,0"), ("SSH_TTY", "/dev/pts/1")], false),
+            ["tmux"]
+        );
     }
 
     /// Every tool that fills the clipboard has its reading twin, in the same order.

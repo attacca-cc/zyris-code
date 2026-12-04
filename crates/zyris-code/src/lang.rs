@@ -625,8 +625,8 @@ impl Lang {
     }
     pub fn enroll_steps(self) -> &'static str {
         self.pick(
-            "아래 코드를 복사해 이 주소에서 승인해 주세요 (Ctrl+클릭으로 열립니다):",
-            "Copy the code below and approve it at this address (Ctrl+click opens it):",
+            "아래 코드를 복사해 이 주소에서 승인해 주세요 (누르면 열립니다):",
+            "Copy the code below and approve it at this address (click to open):",
         )
     }
     /// **Said where the code is, because that is where it is decided.** Approving hands this
@@ -662,8 +662,8 @@ impl Lang {
     /// quits (`on_key`) — the hint used to say "close" either way.
     pub fn enroll_keys(self, attached: bool) -> &'static str {
         match attached {
-            true => self.pick("Esc 닫기", "Esc close"),
-            false => self.pick("Esc 끝내기", "Esc quit"),
+            true => self.pick("C 코드 복사 ∙ Esc 닫기", "C copy code ∙ Esc close"),
+            false => self.pick("C 코드 복사 ∙ Esc 끝내기", "C copy code ∙ Esc quit"),
         }
     }
 
@@ -1341,8 +1341,8 @@ impl Lang {
     /// address right above is the only thing that moves this along.
     pub fn github_approve_it(self) -> &'static str {
         self.pick(
-            "위 주소를 열고(Ctrl+클릭) 이 코드를 넣어 승인해 주세요. 승인하면 저절로 이어집니다.",
-            "Open the address above (Ctrl+click), enter this code and approve. It connects by itself.",
+            "위 주소를 열고(누르면 열립니다) 이 코드를 넣어 승인해 주세요. 승인하면 저절로 이어집니다.",
+            "Open the address above (click it), enter this code and approve. It connects by itself.",
         )
     }
     pub fn github_working(self) -> &'static str {

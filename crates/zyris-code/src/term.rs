@@ -311,7 +311,11 @@ impl Caps {
         let named = known(program.as_deref(), HYPERLINK_TERMINALS)
             || known(lc.as_deref(), HYPERLINK_TERMINALS)
             // kitty announces itself in TERM rather than TERM_PROGRAM.
-            || term.as_deref().is_some_and(|t| t.contains("kitty"))
+            // So do Alacritty and foot — `"alacritty"` in the list above never matched anything,
+            // since neither sets TERM_PROGRAM.
+            || term.as_deref().is_some_and(|t| {
+                t.contains("kitty") || t.contains("alacritty") || t.starts_with("foot")
+            })
             // Windows Terminal sets this and nothing else useful. Its absence does not rule
             // Windows out — it only means the old console, which supports neither.
             || var("WT_SESSION").is_some();
@@ -433,6 +437,10 @@ mod tests {
         assert!(!off.hyperlinks, "a known terminal could not be told no");
 
         assert!(!caps(&[("TERM_PROGRAM", "ghostty"), ("ZYRIS_CODE_OSC52", "no")]).osc52);
+        for term in ["alacritty", "foot", "foot-extra"] {
+            let c = caps(&[("TERM", term)]);
+            assert!(c.hyperlinks && c.osc52, "{term} was not recognised");
+        }
         assert!(!caps(&[("ZYRIS_CODE_MOUSE", "0")]).mouse, "the mouse could not be handed back");
     }
 
