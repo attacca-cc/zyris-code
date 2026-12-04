@@ -201,7 +201,8 @@ pub fn line(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
             let next = limit.saturating_sub(hang);
             let fits = |i: &usize| {
                 let tail: usize = cur[*i..].iter().skip_while(|c| c.0 == ' ').map(|c| c.2).sum();
-                hang + tail + w <= next
+                // `next` already has the hang taken out; counting it again cut words that fit.
+                tail + w <= next
             };
             match space.filter(|i| *i > lead).filter(fits) {
                 Some(i) => {
@@ -217,6 +218,10 @@ pub fn line(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
             cur = indent().into_iter().chain(cur).collect();
             used = cur.iter().map(|(_, _, w)| w).sum();
             space = None;
+            // The space the line ran out on is the break itself, not the next line's first cell.
+            if ch == ' ' {
+                continue;
+            }
         }
         if ch == ' ' {
             space = Some(cur.len());
@@ -378,6 +383,14 @@ mod tests {
             assert!(joined.contains(word), "{word:?} went missing: {joined:?}");
         }
         assert_eq!(joined.matches('❯').count(), 1, "the marker was repeated: {joined:?}");
+    }
+
+    /// **A word that fits the next line goes there whole.** The hang was counted twice, so a word
+    /// only a little shorter than the line was cut in the middle of it.
+    #[test]
+    fn a_word_that_fits_the_next_line_is_not_cut() {
+        let out = text(&super::line(Line::from("    ab cdefghijklmn op"), 18));
+        assert_eq!(out, ["    ab", "    cdefghijklmn", "    op"], "{out:?}");
     }
 
     /// **A wrapped line hangs under the line it came from.** A list whose cursor row begins with

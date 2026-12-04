@@ -1240,7 +1240,7 @@ impl State {
         // layout that had dropped them was where the smear came from (2026-08-18). Closing the
         // same way opening goes the other way is not worth that cost — the body is gone the moment
         // the fold flips, and the children it held are forgotten here too.
-        if now {
+        if now && !self.still() {
             self.opened_at.insert(seq, Fade { at: Instant::now() });
         } else {
             self.opened_at.remove(&seq);
@@ -1252,13 +1252,24 @@ impl State {
         }
     }
 
+    /// Whether the fades are left out: asked for (`ZYRIS_CODE_REDUCE_MOTION`), or the terminal
+    /// has too few colours to draw one.
+    ///
+    /// **A fade through sixteen colours is not a fade.** Every step lands on the nearest of them,
+    /// so the breath was a title flipping between white and dark grey — invisible for half of
+    /// each period on a theme whose bright black is its background — and under `NO_COLOR` it was
+    /// cells re-sent twelve times a second for a change nobody could see.
+    pub fn still(&self) -> bool {
+        reduce_motion() || self.caps.colours.reduced()
+    }
+
     /// How far into the breath the drawing side is, in milliseconds.
     ///
     /// **Read at draw time, from a clock.** Where the breath is depends on nothing but how long it
     /// has been going; which frames were drawn along the way is the drawing side's business and
     /// must not change the tempo.
     pub fn breath_ms(&self) -> u64 {
-        if reduce_motion() {
+        if self.still() {
             return 0;
         }
         self.breath_origin.elapsed().as_millis() as u64
@@ -5160,7 +5171,8 @@ async fn run_inner(
     let mut gesture_dirty = false;
     let mut dirty = true;
     // The enrolment countdown's second as last drawn — see `enroll_second`.
-    let mut shown_second = enroll_second(&state);
+    let mut shown_wait = (enroll_second(&state), false, false);
+    let mut shown_second = shown_wait.0;
 
     // **Wait for the first handle while drawing the screen.** This stretch is the first
     // enrollment — the enrollment code window comes up over "connecting…". `on_connect`
@@ -5282,9 +5294,12 @@ async fn run_inner(
                 // With the enrollment code window up, the time left is ticking down — drawn
                 // when the second it shows changes (`enroll_second`). A gesture waiting for a
                 // frame is the other reason.
-                let second = enroll_second(&state);
-                if second != shown_second || gesture_dirty {
-                    shown_second = second;
+                // So are a notice running out and an armed quit letting go: both are text that
+                // has to leave the screen with nothing else happening.
+                let second = (enroll_second(&state), state.status().is_some(), state.quit_pending());
+                if second != shown_wait || gesture_dirty {
+                    shown_wait = second;
+                    shown_second = second.0;
                     dirty = true;
                     gesture_dirty = false;
                 }
@@ -5411,9 +5426,11 @@ async fn run_inner(
     // When off, leave it as a timer that never fires. The point is not to add another
     // `select!` arm.
     let mut heal = tokio::time::interval(heal_interval().unwrap_or(Duration::from_secs(86400)));
-    let healing = heal_interval().is_some();
     // Read once, like the interval above: the environment does not change under a running app.
     let heal_shape = heal_mode();
+    // The default shape heals where the residue happens (`widgets::draw`) and has no use for a
+    // timer; it used to wake the loop every two seconds to do nothing.
+    let healing = heal_interval().is_some() && heal_shape != Heal::Wide;
     // Has the screen been touched since the last self-heal? Not having drawn means nothing
     // new can have broken.
     let mut drew_since_heal = false;
@@ -5458,6 +5475,8 @@ async fn run_inner(
         progress.fetch_add(1, Ordering::Relaxed);
         tokio::select! {
             Some(Ok(ev)) = keys.next() => {
+                // A resize or focus coming back: no action, and a frame owed at once.
+                let mut redraw_now = false;
                 let actions = match ev {
                     TermEvent::Key(k) => {
                         if trace.wants(crate::trace::What::Keys) {
@@ -5524,7 +5543,7 @@ async fn run_inner(
                     TermEvent::FocusGained => {
                         focus_back_at = Some(Instant::now());
                         state.force_update = true;
-                        dirty = true;
+                        redraw_now = true;
                         vec![]
                     }
                     // Clear and redraw whole only when the size actually changed. With
@@ -5532,14 +5551,11 @@ async fn run_inner(
                     // time flickers.
                     TermEvent::Resize(..) => {
                         repaint_if_resized(terminal, &mut last_size);
-                        dirty = true;
+                        redraw_now = true;
                         vec![]
                     }
                     _ => vec![],
                 };
-                // Whether this event asked for anything at all. The draw at the end of the arm
-                // is keyed on it — see the comment there.
-                let acted = !actions.is_empty();
                 let immediate = draws_immediately(&actions);
                 for action in actions {
                     match &action {
@@ -5782,15 +5798,25 @@ async fn run_inner(
                     // mouse mode — so merely sliding the pointer across the window delivers a
                     // `Moved` event per sample, each mapping to no action at all. Drawing for
                     // every one of them is a full frame per mouse sample, and that is what the
-                    // flicker and the sluggishness are made of. `FocusGained` and `Resize`
-                    // still redraw: they set `dirty` themselves.
-                    if (dirty || acted) && (!acted || immediate) {
+                    // flicker and the sluggishness are made of.
+                    if immediate {
                         draw_frame(terminal, &mut state)?;
                         dirty = false;
                         gesture_dirty = false;
                         drew_since_heal = true;
                         last_draw = Instant::now();
                     }
+                }
+                // **A resize is drawn here, not by the next tick.** `repaint` has just cleared the
+                // screen, and the draw above sits inside the loop over actions — of which a resize
+                // has none — so every resize left the window blank until the ticker came round,
+                // twice as long while a turn streamed.
+                if redraw_now {
+                    draw_frame(terminal, &mut state)?;
+                    dirty = false;
+                    gesture_dirty = false;
+                    drew_since_heal = true;
+                    last_draw = Instant::now();
                 }
             }
             Some((sid, action)) = rx.recv() => {
