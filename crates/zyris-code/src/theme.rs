@@ -497,7 +497,7 @@ pub fn untracked() -> Color {
 // Modes
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Plan mode.
+/// Goal mode (plan mode before it).
 ///
 /// **Its own colour.** Plan mode used to be painted `accent()` — the same paint as every border,
 /// every cursor, the input prompt and the user's message bar — so the one thing the bottom bar

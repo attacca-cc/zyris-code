@@ -15,7 +15,6 @@ use tokio::sync::mpsc;
 
 use crate::app::{Action, AppMsg, Frame};
 use crate::config::Config;
-use crate::mode::Mode;
 use crate::tools::gate::{decide, Call, Decision};
 
 #[derive(Clone, Default)]
@@ -23,11 +22,6 @@ pub struct Bridge(Arc<Inner>);
 
 #[derive(Default)]
 struct Inner {
-    /// The current mode. When the screen changes it, the I/O site carries it over.
-    mode: Mutex<Mode>,
-    /// Whether the plan this session is working to has been decided. **Only plan mode reads it**,
-    /// and only to know whether the fence is still up.
-    plan_decided: std::sync::atomic::AtomicBool,
     /// The settings, with the mtime they were read at.
     ///
     /// **Re-read when the file changes under this window.** `/config dir deny` in one window has to
@@ -47,12 +41,6 @@ struct Inner {
     /// A signal that wakes when the screen attaches. Used when `main` waits for the screen to attach
     /// before the first enrollment so the enrollment code can reach the screen.
     screen_ready: tokio::sync::Notify,
-    /// The working directory, and what the session preamble says besides which node this is —
-    /// `tools::announce` decides it and the screen picks it up.
-    ///
-    /// **Fixed for the session's lifetime** — attacca's `preamble` is set once when the session is
-    /// created and can't be changed later. So MCP tools that attach later aren't loaded here.
-    preamble: Mutex<Option<(std::path::PathBuf, Option<String>)>>,
     /// MCP servers that connected or failed to. `/mcp` reads it.
     ///
     /// **Failures are kept too.** Right now a `Frame::Notice` shows for 6 seconds and disappears, so there's no way to ask later
@@ -170,12 +158,10 @@ impl Bridge {
         notified.await;
     }
 
-    /// Copies over the screen-side decision material (mode + settings). Called whenever the
-    /// I/O site touches state.
-    pub fn sync(&self, mode: Mode, config: &Config, plan_decided: bool) {
-        *self.0.mode.lock().unwrap() = mode;
+    /// Copies over the screen-side decision material (the settings). Called whenever the I/O
+    /// site touches state.
+    pub fn sync(&self, config: &Config) {
         push_settings(&mut self.0.settings.lock().unwrap(), config);
-        self.0.plan_decided.store(plan_decided, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The settings as the screen last pushed them — the copy its next change is made from, and
@@ -217,10 +203,7 @@ impl Bridge {
     }
 
     pub fn decide(&self, call: &Call) -> Decision {
-        let mode = *self.0.mode.lock().unwrap();
-        let config = self.config();
-        let decided = self.0.plan_decided.load(std::sync::atomic::Ordering::SeqCst);
-        decide(mode, &config, call, decided)
+        decide(&self.config(), call)
     }
 
     /// The settings in force **right now** — re-read when the file changed since this window last
@@ -261,21 +244,6 @@ impl Bridge {
     /// What `/mcp` will show. In the order recorded.
     pub fn mcp_report(&self) -> Vec<(String, Result<usize, String>)> {
         self.0.mcp.lock().unwrap().clone()
-    }
-
-    pub fn set_preamble(&self, cwd: std::path::PathBuf, rest: Option<String>) {
-        *self.0.preamble.lock().unwrap() = Some((cwd, rest));
-    }
-
-    /// The session preamble, with which node this is written in front **now**. A session is made
-    /// after the connection is up, and only then does the server's path for this window exist.
-    pub fn preamble(&self) -> Option<String> {
-        let (cwd, rest) = self.0.preamble.lock().unwrap().clone()?;
-        let here = crate::conn::node_preamble(&cwd, crate::conn::address().as_ref());
-        Some(match rest {
-            Some(rest) => format!("{here}\n\n{rest}"),
-            None => here,
-        })
     }
 
     /// Also tells the screen side about the undo log the edit tool uses.
@@ -340,33 +308,6 @@ mod tests {
         Call::new("code_edit", "edit", "/tmp/a".into())
     }
 
-    /// **Which node this is is written when a session is made, not when the tools are.** The tools
-    /// are announced before there is a connection, and only a connection has a path.
-    #[test]
-    fn the_preamble_names_the_node_in_front_of_the_rest() {
-        let b = Bridge::new();
-        assert_eq!(b.preamble(), None, "nothing announced yet");
-
-        b.set_preamble(std::path::PathBuf::from("/home/ruma/myrepo"), Some("RULES".into()));
-
-        let preamble = b.preamble().unwrap();
-        assert!(preamble.starts_with("This conversation is coming from"), "{preamble}");
-        assert!(preamble.contains("node_path"), "{preamble}");
-        assert!(preamble.ends_with("RULES"), "{preamble}");
-    }
-
-    /// The screen decides the mode and the gate sees it. **If it isn't carried over, the screen is in plan mode
-    /// while tools still run.**
-    #[test]
-    fn the_gate_sees_the_mode_the_screen_is_in() {
-        let b = Bridge::new();
-        assert_eq!(b.decide(&edit_call()), Decision::Run, "the default just runs");
-        b.sync(Mode::Plan, &Config::default(), false);
-        assert!(matches!(b.decide(&edit_call()), Decision::Refuse(_)));
-        b.sync(Mode::Job, &Config::default(), false);
-        assert_eq!(b.decide(&edit_call()), Decision::Run);
-    }
-
     /// The directory policy travels the same way — **if the screen's `/config dir allow` never
     /// reached the bridge, the tools keep refusing.**
     #[test]
@@ -374,14 +315,10 @@ mod tests {
         let b = Bridge::new();
         let leaving = edit_call().leaving(Some(PathBuf::from("/etc/passwd")));
         assert!(matches!(b.decide(&leaving), Decision::Refuse(_)), "the default is deny");
-        b.sync(
-            Mode::Normal,
-            &crate::config::Config {
-                dir_access: crate::config::DirAccess::Allow,
-                ..Config::default()
-            },
-            false,
-        );
+        b.sync(&crate::config::Config {
+            dir_access: crate::config::DirAccess::Allow,
+            ..Config::default()
+        });
         assert_eq!(b.decide(&leaving), Decision::Run, "allow must run it");
     }
 

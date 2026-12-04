@@ -1,6 +1,6 @@
 //! Exposes `file_io` **read-only**.
 //!
-//! Handing out `zyris-fs`'s `LocalFileIo` as-is drags `write`·`remove`·`mkdir` along too. If there are
+//! Handing out `zyris_capkit::fs`'s `LocalFileIo` as-is drags `write`·`remove`·`mkdir` along too. If there are
 //! two ways to change a file, the agent picks a full overwrite and the diff spreads over the whole
 //! file, and the approval gate has to be in two places. So the descriptor's tool list is filtered
 //! before announcing — legal, since protocol §5 pins down "consumers discover tools by descriptor".
@@ -13,8 +13,8 @@ use async_trait::async_trait;
 // The `serve` module itself is private. Its items are re-exported at the crate root, so use those.
 use serde_json::Value;
 use zyris::{CapabilityDescriptor, IncomingCall, Outgoing, Result, ServeCapability};
+use zyris_capkit::fs::LocalFileIo;
 use zyris_caps::FileIoServer;
-use zyris_fs::LocalFileIo;
 
 /// The four that are exposed. The rest are filtered out.
 const READ_ONLY: &[&str] = &["stat", "list", "read", "read_stream"];
@@ -24,9 +24,9 @@ const READ_ONLY: &[&str] = &["stat", "list", "read", "read_stream"];
 /// **Every tool the implementation offers has to appear in one of these two lists**, and the test
 /// below fails the moment that stops being true. Without it, a new upstream tool simply lands on
 /// the filtered side by default — silently, with nobody having decided anything. capkit v3 really
-/// did add `edit` this way, and the test that was supposed to guard this went on passing. That
-/// implementation is `zyris-fs` now rather than `zyris-capkit`, which changes where the tools come
-/// from and nothing at all about how a new one gets classified.
+/// did add `edit` this way, and the test that was supposed to guard this went on passing. The
+/// implementation has moved crates since (`zyris-fs`, then back into `zyris-capkit`'s `fs`), which
+/// changes where the tools come from and nothing at all about how a new one gets classified.
 ///
 /// It is a test-only list because `READ_ONLY` alone decides what runs; this one exists to force a
 /// human to classify what upstream adds, not to gate anything at runtime.
@@ -99,7 +99,7 @@ mod tests {
 
     /// With two write paths, the agent picks a full overwrite and the diff spreads over the whole file.
     ///
-    /// **Every tool `zyris-fs` offers must be classified here, by hand.**
+    /// **Every tool `zyris_capkit::fs` offers must be classified here, by hand.**
     ///
     /// This used to name `write`·`remove`·`mkdir` inline, and capkit v3 then added a fourth writer
     /// (`edit`). The allowlist did hold — a new name simply lands on the filtered side — but that
@@ -113,7 +113,7 @@ mod tests {
         for name in &offered {
             assert!(
                 READ_ONLY.contains(name) || WITHHELD.contains(name),
-                "zyris-fs offers `{name}`, which this node has never decided about. Put it in \
+                "zyris_capkit::fs offers `{name}`, which this node has never decided about. Put it in \
                  READ_ONLY if it only reads, or in WITHHELD if it changes anything."
             );
         }
@@ -134,7 +134,7 @@ mod tests {
         assert_eq!(announced, want);
     }
 
-    /// **Every tool `zyris-fs` offers that is not a read is refused when called**, not merely
+    /// **Every tool `zyris_capkit::fs` offers that is not a read is refused when called**, not merely
     /// hidden. Filtering the list alone leaves the name callable by anyone who knows it.
     #[tokio::test]
     async fn no_writer_the_implementation_offers_can_be_called() {

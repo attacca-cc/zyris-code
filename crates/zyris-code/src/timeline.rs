@@ -279,9 +279,9 @@ impl Timeline {
     ///
     /// **Nothing else puts them there.** `Item::User` is otherwise built only from the server's
     /// `chat_user` event (`event.rs::entry_from`), so until the round trip completes the person
-    /// sees no trace of what they just sent. In 일/작업 mode it is worse than slow: the first
-    /// message never goes through `send_message` at all — it rides inside `ZNewJob::message` /
-    /// `ZNewWork::message` (`conn::open_job`) — so it may never come back at all, and the words
+    /// sees no trace of what they just sent. For a new conversation it is worse than slow: the
+    /// first message never goes through `send_message` at all — it rides inside `ZNewJob::message`
+    /// / `ZNewThread::message` (`conn::open_job`) — so it may never come back at all, and the words
     /// would be gone for good.
     ///
     /// It shares the negative seq space and the placement rule with `say`, so it stands exactly
@@ -969,7 +969,7 @@ mod tests {
         assert_eq!(t.items()[0].seq(), 1, "the durable one wins the spot");
     }
 
-    /// **The 일/작업 case.** Their first message rides inside `ZNewJob::message` and may never
+    /// **A new job or thread.** Its first message rides inside `ZNewJob::message` and may never
     /// come back as a `chat_user` at all — then the echo is the only copy there will ever be.
     #[test]
     fn an_echo_the_server_never_confirms_stays_on_screen() {

@@ -304,7 +304,7 @@ mod tests {
     fn a_saved_config_round_trips() {
         let c = Config {
             dir_access: DirAccess::Allow,
-            default_mode: Some(Mode::Job),
+            default_mode: Some(Mode::Ghost),
             ..Config::default()
         };
         let text = serde_json::to_string(&c).unwrap();

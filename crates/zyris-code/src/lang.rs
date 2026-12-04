@@ -24,7 +24,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::instructions::Found;
-use crate::mode::{Mode, Route};
+use crate::mode::Mode;
 use crate::plugin::Plugin;
 use crate::tools::skill::SkillInfo;
 use crate::undo::Changed;
@@ -156,26 +156,10 @@ pub struct StatusInfo<'a> {
     pub mode: &'a str,
     pub cwd: &'a Path,
     pub usage: &'a crate::usage::Usage,
-    pub pending: Option<Route>,
 }
 
 impl Lang {
     // ── Bottom bar · activity line
-    pub fn mode_normal(self) -> &'static str {
-        self.pick("일반", "normal")
-    }
-    pub fn mode_plan(self) -> &'static str {
-        self.pick("계획", "plan")
-    }
-    /// The natural Korean words — **일** (work) and **작업** (job), chosen with the user on
-    /// 2026-08-07. The English names still work on the input side (`mode_named`), and attacca's
-    /// own screen keeps using `work`·`job`, so the two stay findable there.
-    pub fn mode_work(self) -> &'static str {
-        self.pick("일", "work")
-    }
-    pub fn mode_job(self) -> &'static str {
-        self.pick("작업", "job")
-    }
     pub fn working(self) -> &'static str {
         self.pick("작업 중…", "Working…")
     }
@@ -385,32 +369,6 @@ impl Lang {
         match self {
             Lang::Ko => format!("**{mode}** 모드로 바꿨습니다."),
             Lang::En => format!("Mode is now **{mode}**."),
-        }
-    }
-
-    /// After opening. **It says which one opened by id** — that's what's needed to find it on the attacca side.
-    pub fn opened_work(self, id: &str) -> String {
-        match self {
-            Lang::Ko => format!("work **{id}**을 열었습니다. 여기서 계획을 두고 얘기하면 됩니다."),
-            Lang::En => format!("Opened work **{id}**. Talk the plan over right here."),
-        }
-    }
-    pub fn opened_job(self, id: &str) -> String {
-        match self {
-            Lang::Ko => format!("job **{id}**을 걸었습니다. 도는 것을 여기서 봅니다."),
-            Lang::En => format!("Queued job **{id}**. Watch it run right here."),
-        }
-    }
-
-    /// **Says what will happen next, not just that something opened.** A plan-mode job answers with
-    /// a plan and then waits, and a person who does not know that is left watching a job that looks
-    /// like it stopped halfway.
-    pub fn opened_plan(self, id: &str) -> String {
-        match self {
-            Lang::Ko => format!("계획 **{id}**을 걸었습니다. 조사한 뒤 계획을 내놓고 기다립니다."),
-            Lang::En => {
-                format!("Planning **{id}**. It will investigate, hand back a plan, and wait.")
-            }
         }
     }
 
@@ -830,7 +788,7 @@ impl Lang {
     /// work lands, the agent answers who is listening, and the usage numbers tell how much
     /// this thread has cost so far.
     pub fn status_text(self, info: &StatusInfo) -> String {
-        let StatusInfo { session_id, project, agent, mode, cwd, usage, pending } = info;
+        let StatusInfo { session_id, project, agent, mode, cwd, usage } = info;
         let mut s = String::new();
 
         let thread = match session_id {
@@ -895,18 +853,6 @@ impl Lang {
             Lang::En => format!("Tools run in `{}`.\n", cwd.display()),
         });
 
-        // Say in advance where the next message goes — work·job open something new.
-        match pending {
-            Some(Route::Work) => s.push_str(match self {
-                Lang::Ko => "다음 메시지가 **새 work**를 엽니다.\n",
-                Lang::En => "Your next message opens a **new work**.\n",
-            }),
-            Some(Route::Job) => s.push_str(match self {
-                Lang::Ko => "다음 메시지가 **새 job**을 엽니다.\n",
-                Lang::En => "Your next message opens a **new job**.\n",
-            }),
-            _ => {}
-        }
         s
     }
     pub fn agent_staged(self, name: &str) -> String {
@@ -1715,8 +1661,8 @@ impl Lang {
         match (self, mode) {
             (Lang::Ko, None) => "따로 정하지 않습니다 ‒ 일반 모드로 시작합니다.".into(),
             (Lang::En, None) => "No override ‒ starts in normal.".into(),
-            (Lang::Ko, Some(m)) => format!("켤 때 {} 모드로 시작합니다.", m.label(self)),
-            (Lang::En, Some(m)) => format!("Starts in {} mode.", m.label(self)),
+            (Lang::Ko, Some(m)) => format!("켤 때 {} 모드로 시작합니다.", m.label()),
+            (Lang::En, Some(m)) => format!("Starts in {} mode.", m.label()),
         }
     }
     /// The hint line of the settings form. **It names every key the form answers to** —
@@ -1807,7 +1753,7 @@ impl Lang {
         match self {
             Lang::Ko => match mode {
                 Some(m) => {
-                    format!("기본 모드: **{}**. 다음에 켜면 이 모드로 시작합니다.", m.label(self))
+                    format!("기본 모드: **{}**. 다음에 켜면 이 모드로 시작합니다.", m.label())
                 }
                 None => "기본 모드를 껐습니다. 다음에 켜면 **일반** 모드로 시작합니다.".into(),
             },
@@ -1815,7 +1761,7 @@ impl Lang {
                 Some(m) => {
                     format!(
                         "Default mode is now **{}** ‒ the app opens in it next time.",
-                        m.label(self)
+                        m.label()
                     )
                 }
                 None => "Default mode is off ‒ the app opens in **normal** next time.".into(),
@@ -1842,23 +1788,62 @@ impl Lang {
     /// tool-gate table in `mode.rs`.
     pub fn mode_desc(self, mode: Mode) -> &'static str {
         match mode {
-            Mode::Normal => self.pick(
-                "물어보지 않고 도구를 돌립니다. 기본값 ‒ 평범한 대화에 이어붙습니다.",
-                "Runs tools without asking. The default ‒ carries on one plain conversation.",
-            ),
-            Mode::Plan => self.pick(
-                "도구를 돌리지 않고, 먼저 할 일을 세웁니다.",
-                "Does not run tools ‒ lays out what to do first.",
-            ),
             Mode::Work => self.pick(
-                "다음 말이 attacca의 **일**(work) 목표가 됩니다. 계획을 태스크로 쪼갭니다.",
-                "The next message becomes a work goal. Attacca plans it into tasks.",
+                "다음 말을 하나의 job으로 넘깁니다. 기본값.",
+                "Hands the next message off as one job. The default.",
             ),
-            Mode::Job => self.pick(
-                "다음 말을 하나의 **작업**(job)으로 넘깁니다. 되묻는 것이 있어도 끝까지 해냅니다.",
-                "Hands the next message off as one job that runs to the end.",
+            Mode::Goal => self.pick(
+                "다음 말이 thread의 목표가 됩니다. attacca가 마일스톤으로 계획합니다.",
+                "The next message becomes a thread's goal. Attacca plans it into milestones.",
+            ),
+            Mode::Ghost => self.pick(
+                "기억을 남기지 않는 job으로 넘깁니다.",
+                "Hands the next message off as a job that keeps no memory.",
             ),
         }
+    }
+
+    /// **The mode is the conversation's, not the window's**: what opened it decides how it runs,
+    /// so a conversation already open keeps the mode it started in.
+    pub fn mode_locked(self, mode: &str) -> String {
+        match self {
+            Lang::Ko => format!(
+                "이 세션은 이미 {mode} 모드로 시작했습니다. 다른 모드는 새 세션에서 고르세요."
+            ),
+            Lang::En => {
+                format!("This session started in {mode}. Pick another mode in a new session.")
+            }
+        }
+    }
+    // ── Sidebar
+    pub fn artifact_fell_back(self, link: &str) -> String {
+        match self {
+            Lang::Ko => format!("파일을 받지 못해 웹 링크를 엽니다: {link}"),
+            Lang::En => format!("Could not fetch the file; opening its web link: {link}"),
+        }
+    }
+    pub fn sidebar_subagents(self) -> &'static str {
+        self.pick("서브 에이전트", "Subagents")
+    }
+    pub fn sidebar_goal(self) -> &'static str {
+        self.pick("목표", "Goal")
+    }
+    pub fn sidebar_artifacts(self) -> &'static str {
+        self.pick("아티팩트", "Artifacts")
+    }
+
+    pub fn goal_no_session(self, goal_id: &str) -> String {
+        match self {
+            Lang::Ko => format!(
+                "goal **{goal_id}**은 만들었는데 계획 대화가 아직 안 열려 여기서 못 봅니다. attacca에서 열어 보세요."
+            ),
+            Lang::En => format!(
+                "Goal **{goal_id}** was created, but its planning conversation has not opened yet. Open it on attacca."
+            ),
+        }
+    }
+    pub fn goal_unsupported(self) -> &'static str {
+        self.pick("이 서버는 Goal을 지원하지 않습니다.", "This server does not support Goal yet.")
     }
 
     // ── MCP panel
@@ -2360,12 +2345,6 @@ impl Lang {
     pub fn st_project_default(self) -> &'static str {
         self.pick("기본 (안 고름)", "default (not picked)")
     }
-    pub fn st_pending_work(self) -> &'static str {
-        self.pick("다음 메시지가 새 work를 엽니다.", "Your next message opens a new work.")
-    }
-    pub fn st_pending_job(self) -> &'static str {
-        self.pick("다음 메시지가 새 job을 엽니다.", "Your next message opens a new job.")
-    }
 
     // ── Question screen actions
     pub fn action_back(self) -> &'static str {
@@ -2650,12 +2629,6 @@ impl Lang {
             }
         }
     }
-    pub fn thread_create_error(self, e: &str) -> String {
-        match self {
-            Lang::Ko => format!("thread를 만들지 못했습니다: {e}"),
-            Lang::En => format!("Couldn't create the thread: {e}"),
-        }
-    }
     pub fn job_create_error(self, e: &str) -> String {
         match self {
             Lang::Ko => format!("job을 걸지 못했습니다: {e}"),
@@ -2672,12 +2645,6 @@ impl Lang {
                 "Job **{id}** was queued but has no session yet, so it can't be watched here. \
                  Open it in attacca."
             ),
-        }
-    }
-    pub fn work_create_error(self, e: &str) -> String {
-        match self {
-            Lang::Ko => format!("work를 만들지 못했습니다: {e}"),
-            Lang::En => format!("Couldn't create the work: {e}"),
         }
     }
     pub fn project_create_error(self, e: &str) -> String {
@@ -2874,8 +2841,6 @@ mod tests {
             (ko.project_name_required(), en.project_name_required()),
             (ko.agents(), en.agents()),
             (ko.commands(), en.commands()),
-            (ko.mode_normal(), en.mode_normal()),
-            (ko.mode_plan(), en.mode_plan()),
             (ko.esc_stops(), en.esc_stops()),
             (ko.enroll_title(), en.enroll_title()),
             (ko.enroll_steps(), en.enroll_steps()),
@@ -2934,8 +2899,6 @@ mod tests {
             en.projects(),
             en.agents(),
             en.commands(),
-            en.mode_work(),
-            en.mode_job(),
             en.esc_stops(),
             en.run_stopped(),
             en.lang_changed(),
@@ -3011,10 +2974,8 @@ mod tests {
             en.missing_scopes("a, b"),
             en.scopes_asked_again("a"),
             en.agent_not_found("x"),
-            en.thread_create_error("x"),
             en.job_create_error("x"),
             en.job_no_session("j1"),
-            en.work_create_error("x"),
             en.project_create_error("x"),
             en.project_list_error("x"),
             en.thread_list_error("x"),

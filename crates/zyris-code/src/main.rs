@@ -282,10 +282,9 @@ async fn run_app() -> ExitCode {
     let mut app_task = match printing.clone() {
         Some(prompt) => {
             let api_rx = api_rx.clone();
-            let bridge = bridge.clone();
             tokio::spawn(async move {
                 let api = wait_for_api(api_rx, connect_wait()).await?;
-                zyris_code::print::run(api, bridge, &prompt).await
+                zyris_code::print::run(api, &prompt).await
             })
         }
         None => tokio::spawn(app::run(api_rx.clone(), bridge.clone(), die_rx)),

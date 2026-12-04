@@ -5,8 +5,8 @@ use sha2::{Digest, Sha256};
 // `AttaccaApi` is a trait. To call its methods, the client type alone is not enough — the trait
 // has to be in scope, or you get stuck with "method not found".
 use zyris_attacca::{
-    AttaccaApi, AttaccaApiClient, ZHistoryQuery, ZNewJob, ZNewProject, ZNewSession, ZNewWork,
-    ZSessionFilter, ZTurnFrame,
+    AttaccaApi, AttaccaApiClient, ZHistoryQuery, ZNewJob, ZNewProject, ZNewThread, ZSessionFilter,
+    ZTurnFrame,
 };
 
 use crate::app::Frame;
@@ -104,7 +104,7 @@ pub const DEFAULT_AGENT: &str = "Main Agent";
 /// POST /api/zyris/v1/device/authorize {"scopes":[…,"nodes:write"], …}
 ///   → 422 … unknown variant `nodes:write`, expected one of `agents:read`, … `events:read`
 /// ```
-pub const REQUIRED_SCOPES: [&str; 10] = [
+pub const REQUIRED_SCOPES: [&str; 12] = [
     "agents:read",
     "projects:read",
     // Used by the project form. Re-added after checking the deployed build on 2026-08-03 — it was 200.
@@ -113,11 +113,9 @@ pub const REQUIRED_SCOPES: [&str; 10] = [
     "sessions:write",
     "events:read",
     // Used by the `work` capability (`tools/work.rs`). It's the way to hand big jobs to attacca.
-    // work mode uses the same ones too — `create_work` is `works:write`, and `get_work`, which waits on
-    // the planning conversation, is `works:read`.
     "works:read",
     "works:write",
-    // job mode (`Session::open_job`). **Re-added after checking the deployed build directly on 2026-08-03** —
+    // Work and Ghost (`Session::open_job`), and Goal: threads and their goals are scoped as jobs. **Re-added after checking the deployed build directly on 2026-08-03** —
     // as noted above, a single scope the server doesn't know makes the whole enrollment a 422:
     //
     // ```text
@@ -126,6 +124,12 @@ pub const REQUIRED_SCOPES: [&str; 10] = [
     // ```
     "jobs:read",
     "jobs:write",
+    // The sidebar's artifact list (`list_artifacts`) and fetching one (`request_file`). Both
+    // known to attacca since 2026-07; a login from before 2026-12-05 re-approves once for them.
+    "files:read",
+    // Publishing this node's p2p address, so attacca can dial it to hand an artifact over
+    // (`peer_challenge`, `peer_publish_signed`). Known to attacca since 2026-08-10.
+    "peers:write",
 ];
 
 /// This program's name. The credential directory branches on it.
@@ -368,7 +372,7 @@ pub fn address() -> Option<zyris::NodeAddress> {
     ADDRESS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// Who the agent is talking to, for the session preamble and the `rules` tool.
+/// Who the agent is talking to, for the `rules` tool.
 ///
 /// **The agent sees every node of the account through the same tools.** Each tool takes a
 /// `node_path` naming the computer it runs on, so the one thing this block has to say is which path
@@ -414,14 +418,11 @@ pub struct Session {
     ///
     /// `None` means "not picked yet", and only then is the server's default project right.
     project: Option<String>,
-    /// The system directive attached to each session. `None` when there are no skills.
-    preamble: Option<String>,
-    /// What the next message will **open anew**. `None` appends to the current session.
+    /// The goal of the thread this window opened in Goal mode. The sidebar reads it.
     ///
-    /// **Can't be replaced by clearing `id`.** It's common to visit work∙job mode and come back without
-    /// saying anything; if `id` was already dropped then, the conversation in progress is lost. A staged
-    /// open and "no session" are different states.
-    pending_open: Option<Route>,
+    /// shortcut: only known for a thread opened here; a goal session picked from the list shows
+    /// no goal until attacca says which goal a session plans.
+    goal_id: Option<String>,
     /// How many turn streams this window has opened. Every stream frame is tagged with its own
     /// number, so one from an abandoned stream can be told from the live one's.
     stream_gen: u64,
@@ -440,25 +441,19 @@ pub struct Session {
 
 /// What you need to know after opening a session.
 ///
-/// **`sent` is the point.** With `create_job`∙`create_work` the open request **consumes the first message**
-/// (`ZNewJob::message`∙`ZNewWork::message`), so calling `send_message` afterwards would send the same
-/// words twice. On the path that merely creates a session, nothing has been sent yet.
+/// **`sent` is the point.** With `create_job`∙`create_thread` the open request **consumes the first
+/// message** (`ZNewJob::message`∙`ZNewThread::message`), so calling `send_message` afterwards would
+/// send the same words twice. Appending to a conversation already open sends nothing yet.
 #[derive(Debug, Clone)]
 pub struct Opened {
     pub id: String,
     /// Whether the first message already rode along on the open request.
     pub sent: bool,
-    /// What was just opened. `None` when nothing new was opened ‒ the screen only announces then.
-    pub announced: Option<(Route, String)>,
 }
 
 impl Session {
-    /// `preamble` is this session's system directive ‒ currently it carries the skill list.
-    ///
-    /// **Fixed once when the session is created and can't be changed later** (attacca's `ZNewSession`).
-    /// That's why MCP tools attached later aren't carried here ‒ they go into the tool list.
-    pub fn new(preamble: Option<String>) -> Self {
-        Session { preamble, ..Default::default() }
+    pub fn new() -> Self {
+        Session::default()
     }
 
     /// The id, if already created.
@@ -507,7 +502,7 @@ impl Session {
         if let Some(p) = project_id {
             self.project = Some(p);
         }
-        self.pending_open = None;
+        self.goal_id = None;
         // **The stream goes when the session does.** The turn keeps running on the server and is
         // read back as history on return; what must not happen is it still writing to this screen.
         self.next_stream();
@@ -528,28 +523,13 @@ impl Session {
     pub fn stage_new(&mut self, project_id: String) {
         self.id = None;
         self.project = Some(project_id);
-        self.pending_open = None;
+        self.goal_id = None;
         self.next_stream();
     }
 
-    /// Points the next message where the mode decided.
-    ///
-    /// **`Route::Session` leaves the current conversation alone.** That's what it means for normal↔plan not
-    /// to touch the session, and coming back to normal from work∙job means "answer that", not
-    /// opening a new conversation.
-    ///
-    /// Conversely, **entering work∙job always opens anew**. Even with a job already open it launches another ‒
-    /// choosing the mode again means wanting that.
-    pub fn set_route(&mut self, route: Route) {
-        self.pending_open = match route {
-            Route::Session => None,
-            other => Some(other),
-        };
-    }
-
-    /// What the next message will open anew. Used to decide what the screen says.
-    pub fn pending_open(&self) -> Option<Route> {
-        self.pending_open
+    /// The goal of the thread opened here, if this conversation is one.
+    pub fn goal_id(&self) -> Option<&str> {
+        self.goal_id.as_deref()
     }
 
     /// Stages a new session in the default project. Called by `/agent`.
@@ -562,7 +542,7 @@ impl Session {
         self.id = None;
         // **The project stays as is.** `/agent` changes the agent, not leaves the project ‒
         // clearing it here would create the next session in the default project.
-        self.pending_open = None;
+        self.goal_id = None;
         self.next_stream();
     }
 
@@ -586,37 +566,12 @@ impl Session {
             .ok_or_else(|| anyhow!(crate::lang::current().agent_not_found(wanted)))
     }
 
-    /// Returns the session id, creating it now if absent.
-    ///
-    /// `title` must be `None` ‒ giving a title here makes it permanent and blocks attacca's behavior
-    /// of titling from the first message.
-    pub async fn ensure(&mut self, api: &AttaccaApiClient, agent_id: &str) -> Result<String> {
-        if let Some(id) = &self.id {
-            return Ok(id.clone());
-        }
-        let session = within(
-            api,
-            api.create_session_with(ZNewSession {
-                agent_id: agent_id.to_string(),
-                title: None,
-                // If a project was staged, create it there; otherwise it's the default project.
-                project_id: self.project.clone(),
-                preamble: self.preamble.clone(),
-            }),
-        )
-        .await
-        .map_err(|e| anyhow!(crate::lang::current().thread_create_error(&e.to_string())))?;
-        // **Recorded as this window's.** Startup adoption filters by this record, so a session a
-        // window is still serving is not picked up by the next one that opens (issue 06).
-        remember_session(&session.id);
-        self.id = Some(session.id.clone());
-        Ok(session.id)
-    }
-
     /// Opens where the mode decided. **Called exactly once, right before sending.**
     ///
-    /// All three end with an ordinary session id (`ZJob::session_id`,
-    /// `ZWork::planner_session_id`), so the caller can open the stream without knowing what was opened.
+    /// **With a conversation open, the message goes into it**, whatever the mode: the mode only
+    /// decides what the first message opens, and it cannot change once that has happened
+    /// (`app.rs`). Every route ends with an ordinary session id (`ZJob::session_id`,
+    /// `ZGoal::planner_session_id`), so the caller can open the stream without knowing which.
     pub async fn open_for(
         &mut self,
         api: &AttaccaApiClient,
@@ -624,28 +579,12 @@ impl Session {
         message: &str,
         mode: crate::mode::Mode,
     ) -> Result<Opened> {
-        // **A staged open is consumed once.** If not cleared, every message while staying in job mode
-        // spawns another job, and no place ever appears to answer the follow-up question.
-        //
-        // **Even without a staged open, the mode decides when there's no conversation yet.** A stage only
-        // happens at the moment the mode *changes*, so there are several spots without one ‒ the first word
-        // right after startup, after staging a new thread with `/agent`, after `＋ New thread`.
-        // There, creating only a session means **the bottom bar says job but the plain session
-        // opens**. That actually happened.
-        let route = match self.pending_open.take() {
-            Some(staged) => staged,
-            // If there's a conversation to continue, continue it. The mode only decides what opens *when opening anew*.
-            None if self.id.is_some() => Route::Session,
-            None => mode.route(),
-        };
-        match route {
-            Route::Job => self.open_job(api, agent_id, message, false).await,
-            Route::Plan => self.open_job(api, agent_id, message, true).await,
-            Route::Work => self.open_work(api, agent_id, message).await,
-            Route::Session => {
-                let id = self.ensure(api, agent_id).await?;
-                Ok(Opened { id, sent: false, announced: None })
-            }
+        if let Some(id) = &self.id {
+            return Ok(Opened { id: id.clone(), sent: false });
+        }
+        match mode.route() {
+            Route::Job { ghost } => self.open_job(api, agent_id, message, ghost).await,
+            Route::Thread => self.open_thread(api, agent_id, message).await,
         }
     }
 
@@ -655,7 +594,7 @@ impl Session {
         api: &AttaccaApiClient,
         agent_id: &str,
         message: &str,
-        plan_mode: bool,
+        ghost: bool,
     ) -> Result<Opened> {
         let job = within(
             api,
@@ -668,12 +607,11 @@ impl Session {
                 // Use the deployed build's timezone as is. Forcing this machine's timezone in would make
                 // answers diverge from other jobs in the same account.
                 timezone: None,
-                // **`planning` stays off in both.** It hands the job over to a work, which is what
-                // work mode is for. `plan_mode` is the one that differs: it seeds the session with
-                // attacca's plan guidance, so the agent investigates and hands a plan back with
-                // `submit_plan` instead of doing the thing. That is the whole of plan mode now.
                 planning: false,
-                plan_mode,
+                plan_mode: false,
+                factcheck: false,
+                // Ghost: the job keeps no memory of what it saw.
+                ghost,
                 data: vec![],
             }),
         )
@@ -686,72 +624,76 @@ impl Session {
             .ok_or_else(|| anyhow!(crate::lang::current().job_no_session(&job.id)))?;
         remember_session(&id);
         self.id = Some(id.clone());
-        let route = match plan_mode {
-            true => Route::Plan,
-            false => Route::Job,
-        };
-        Ok(Opened { id, sent: true, announced: Some((route, job.id)) })
+        Ok(Opened { id, sent: true })
     }
 
-    /// **The first message becomes the goal** (`ZNewWork::message`). That's why `sent` is true.
-    async fn open_work(
+    /// **The first message becomes the goal** (`ZNewThread::message`), and attacca opens a
+    /// planner session to plan it. That session is the conversation followed here, so `sent` is
+    /// true.
+    ///
+    /// **A server without threads says so** rather than quietly opening a job instead: the person
+    /// picked Goal, and a job would look like it worked while planning nothing.
+    async fn open_thread(
         &mut self,
         api: &AttaccaApiClient,
         agent_id: &str,
         message: &str,
     ) -> Result<Opened> {
-        let work = within(
-            api,
-            api.create_work(ZNewWork {
-                message: message.to_string(),
-                agent_id: Some(agent_id.to_string()),
-                // **Work tasks run on the project's checkout.** If this is empty it becomes the default
-                // project, and that decides what the work is allowed to change.
-                project_id: self.project.clone(),
-            }),
-        )
+        let lang = crate::lang::current();
+        let asked = api.create_thread(ZNewThread {
+            message: Some(message.to_string()),
+            agent_id: Some(agent_id.to_string()),
+            project_id: self.project.clone(),
+            ..Default::default()
+        });
+        let thread = within(api, async {
+            match asked.await {
+                Err(e) if unsupported(&e) => Ok(None),
+                other => other.map(Some),
+            }
+        })
         .await
-        .map_err(|e| anyhow!(crate::lang::current().work_create_error(&e.to_string())))?;
+        .map_err(|e| anyhow!(lang.job_create_error(&e.to_string())))?
+        .ok_or_else(|| anyhow!(lang.goal_unsupported()))?;
+        let goal_id = thread.goal_id.clone().ok_or_else(|| anyhow!(lang.goal_unsupported()))?;
 
-        let id = planner_session(api, &work).await?;
+        let id = planner_session(api, &goal_id).await?;
         remember_session(&id);
         self.id = Some(id.clone());
-        Ok(Opened { id, sent: true, announced: Some((Route::Work, work.id)) })
+        self.goal_id = Some(goal_id);
+        Ok(Opened { id, sent: true })
     }
 }
 
-/// Picks up the work's planning conversation. **If absent, waits briefly.**
+/// Whether the server lacks a call this node made, rather than refusing it: an attacca that
+/// predates it either never announced the capability or does not know the method.
+fn unsupported(e: &zyris::Error) -> bool {
+    matches!(e.code, zyris::ErrorCode::CapabilityNotAnnounced | zyris::ErrorCode::MethodNotFound)
+}
+
+/// Picks up the goal's planner session. **If absent, waits.**
 ///
-/// `create_work` kicks off a planning turn and returns, but there's no guarantee `planner_session_id`
-/// is already in that response ‒ the server creating the session and returning the work row are not the
-/// same transaction. Giving up here looks to the person like **the words simply vanished**.
-///
-/// But it can't hold on too long either. While waiting, the screen can't say anything.
-async fn planner_session(api: &AttaccaApiClient, work: &zyris_attacca::ZWork) -> Result<String> {
-    if let Some(id) = &work.planner_session_id {
-        return Ok(id.clone());
-    }
+/// `create_thread` starts the planning turn and returns, but the planner session may not be on
+/// the goal yet. Giving up here looks to the person like **the words simply vanished**, and
+/// waiting forever leaves the screen unable to say anything.
+async fn planner_session(api: &AttaccaApiClient, goal_id: &str) -> Result<String> {
     for _ in 0..PLANNER_TRIES {
-        tokio::time::sleep(PLANNER_WAIT).await;
-        match within(api, api.get_work(work.id.clone())).await {
-            Ok(fresh) => {
-                if let Some(id) = fresh.planner_session_id {
+        match within(api, api.get_goal(goal_id.to_string())).await {
+            Ok(detail) => {
+                if let Some(id) = detail.goal.planner_session_id {
                     return Ok(id);
                 }
             }
             // One failure isn't a reason to stop. Ask again on the next loop.
-            Err(e) => tracing::debug!(error = %e, work = %work.id, "could not re-read the work"),
+            Err(e) => tracing::debug!(error = %e, goal = %goal_id, "could not re-read the goal"),
         }
+        tokio::time::sleep(PLANNER_WAIT).await;
     }
-    Err(anyhow!(
-        "work **{}**은 만들었는데 계획 대화가 아직 안 열려 여기서 못 봅니다. \
-         attacca에서 열어 보세요.",
-        work.id
-    ))
+    Err(anyhow!(crate::lang::current().goal_no_session(goal_id)))
 }
 
-/// How long to wait for the planning conversation ‒ generously 3 seconds. Past that it's not waiting, it's stuck.
-const PLANNER_TRIES: u32 = 6;
+/// How long to wait for the planner session: 500 ms at a time, 15 s in all.
+const PLANNER_TRIES: u32 = 30;
 const PLANNER_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Wire frames to app frames. Even events we don't render **still pass the cursor through.**
@@ -980,6 +922,27 @@ pub async fn usage(api: &AttaccaApiClient, session_id: &str) -> Option<crate::us
     })
 }
 
+/// The sidebar's goal and artifacts. **An older attacca answers neither** — the call is not
+/// there — and that is "nothing to show", quietly, as for usage.
+pub async fn sidebar(
+    api: &AttaccaApiClient,
+    session_id: &str,
+    goal_id: Option<&str>,
+) -> crate::sidebar::Fetched {
+    let goal = match goal_id {
+        Some(id) => quietly(api.get_goal(id.to_string()))
+            .await
+            .map(|detail| crate::sidebar::GoalView::from_detail(&detail)),
+        None => None,
+    };
+    let artifacts = quietly(api.list_artifacts(zyris_attacca::ZArtifactFilter {
+        session_id: Some(session_id.to_string()),
+        ..Default::default()
+    }))
+    .await;
+    crate::sidebar::Fetched { goal, artifacts }
+}
+
 /// This session's title. `None` when not yet present ‒ it attaches after the first message.
 pub async fn session_title(api: &AttaccaApiClient, session_id: &str) -> Option<String> {
     let sessions =
@@ -1181,7 +1144,7 @@ mod tests {
     /// creation with no API to change it (`ZNewSession`), so continuing the old session wouldn't change it.
     #[test]
     fn staging_a_new_default_session_forgets_the_current_one() {
-        let mut s = Session::new(None);
+        let mut s = Session::new();
         s.switch_to("abc".into(), None);
         assert_eq!(s.id(), Some("abc"));
         s.stage_new_default();
@@ -1192,64 +1155,9 @@ mod tests {
     /// empty sessions that are only opened and abandoned must not pile up in the account.
     #[test]
     fn staging_creates_nothing_by_itself() {
-        let mut s = Session::new(None);
+        let mut s = Session::new();
         s.stage_new_default();
         assert_eq!(s.id(), None);
-    }
-
-    /// **Normal↔plan doesn't touch the conversation in progress.** If this breaks, turning on plan mode
-    /// mid-conversation cuts the thread off, and the only way plan mode is useful disappears.
-    #[test]
-    fn routing_to_a_session_leaves_the_conversation_alone() {
-        let mut s = Session::new(None);
-        s.switch_to("abc".into(), None);
-        s.set_route(Route::Session);
-        assert_eq!(s.id(), Some("abc"), "plan mode threw away the conversation in progress");
-        assert_eq!(s.pending_open(), None);
-    }
-
-    /// Entering work·job stages that **the next message opens anew**.
-    #[test]
-    fn routing_to_work_or_job_stages_an_open() {
-        for route in [Route::Work, Route::Job] {
-            let mut s = Session::new(None);
-            s.set_route(route);
-            assert_eq!(s.pending_open(), Some(route));
-        }
-    }
-
-    /// **Staging doesn't discard the conversation in progress.** Visiting work·job and coming back without
-    /// saying anything is common; if the session was already dropped then, there's nowhere to return.
-    #[test]
-    fn staging_an_open_keeps_the_conversation_to_come_back_to() {
-        let mut s = Session::new(None);
-        s.switch_to("abc".into(), None);
-        s.set_route(Route::Job);
-        assert_eq!(s.id(), Some("abc"), "only staged, yet the conversation in progress was lost");
-        s.set_route(Route::Session);
-        assert_eq!(s.id(), Some("abc"));
-        assert_eq!(s.pending_open(), None, "came back, yet the staged open is still there");
-    }
-
-    /// Picking a session from the list means "going there". **If a staged open remains, it doesn't go
-    /// to the picked place and another job spawns.**
-    #[test]
-    fn picking_a_session_by_hand_cancels_a_staged_open() {
-        let mut s = Session::new(None);
-        s.set_route(Route::Job);
-        s.switch_to("고른-세션".into(), None);
-        assert_eq!(s.pending_open(), None);
-        assert_eq!(s.id(), Some("고른-세션"));
-
-        let mut s = Session::new(None);
-        s.set_route(Route::Work);
-        s.stage_new("프로젝트-1".into());
-        assert_eq!(s.pending_open(), None);
-
-        let mut s = Session::new(None);
-        s.set_route(Route::Work);
-        s.stage_new_default();
-        assert_eq!(s.pending_open(), None);
     }
 
     /// **The chosen project must stick.** `pending_project` used to be single-use and the first creation
@@ -1258,7 +1166,7 @@ mod tests {
     #[test]
     fn the_chosen_project_sticks_to_everything_opened_after_it() {
         // Merely opening a project from the list remembers it — Esc without picking a session keeps it.
-        let mut s = Session::new(None);
+        let mut s = Session::new();
         s.enter_project("프로젝트-1".into());
         assert_eq!(s.project(), Some("프로젝트-1"));
 
@@ -1277,53 +1185,12 @@ mod tests {
         // `/agent` changes the agent, not leaves the project.
         s.stage_new_default();
         assert_eq!(s.project(), Some("프로젝트-2"));
-
-        // Staging job·work keeps it too — this is exactly the value that stage will use.
-        s.set_route(Route::Job);
-        assert_eq!(s.project(), Some("프로젝트-2"));
     }
 
     /// Before any project is picked it's `None`, and **only then** is the server's default project right.
     #[test]
     fn a_fresh_session_has_no_project_of_its_own() {
-        assert_eq!(Session::new(None).project(), None);
-    }
-
-    /// **What the mode decides must also hold when there's no staged open.**
-    ///
-    /// A stage only happens at the moment the mode *changes*. So there are several spots without
-    /// one — the first word right after startup, after `/agent`, after `＋ New thread`. There,
-    /// creating only a session means **the bottom bar says job but the plain session opens**.
-    /// That actually happened.
-    ///
-    /// `open_for` can't be called here (it needs a server), so this decision is mimicked as is.
-    /// If this diverges, nothing this test protects is left, so when `open_for` changes, change this too.
-    #[test]
-    fn with_no_conversation_yet_the_mode_decides_what_opens() {
-        use crate::mode::Mode;
-        let route_for = |staged: Option<Route>, has_id: bool, mode: Mode| match staged {
-            Some(r) => r,
-            None if has_id => Route::Session,
-            None => mode.route(),
-        };
-
-        // No conversation and no staged open → the mode decides.
-        assert_eq!(
-            route_for(None, false, Mode::Job),
-            Route::Job,
-            "job mode, yet a plain session opens"
-        );
-        assert_eq!(route_for(None, false, Mode::Work), Route::Work);
-        assert_eq!(route_for(None, false, Mode::Normal), Route::Session);
-        // Plan mode opens a job of its own too ‒ attacca's plan mode is a flag set at creation,
-        // so there is nothing to turn on in a session that already exists.
-        assert_eq!(route_for(None, false, Mode::Plan), Route::Plan);
-
-        // If there's a conversation to continue, continue it — a job must not spawn on every message.
-        assert_eq!(route_for(None, true, Mode::Job), Route::Session);
-
-        // A staged open wins. Even with a conversation in progress, it opens anew.
-        assert_eq!(route_for(Some(Route::Job), true, Mode::Normal), Route::Job);
+        assert_eq!(Session::new().project(), None);
     }
 
     /// Even an event we don't render must pass the cursor through — the resume position must not be missed.

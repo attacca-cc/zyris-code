@@ -15,7 +15,7 @@
 //! writes `NO_COLOR` and `CARGO_TERM_COLOR` into an `exec` call before it runs
 //! (`guard::quiet_env`), and only then does this run over the answer.
 //!
-//! `zyris-terminal`'s own stripper (`sanitize.rs`) is deliberately **not** reused. It drops a bare
+//! `zyris_capkit::terminal`'s own stripper (`sanitize.rs`) is deliberately **not** reused. It drops a bare
 //! `\r` along with every other control character, which is right for a screen somebody re-renders
 //! and wrong for text read once: the `\r` is exactly what says a progress line was overwritten, and
 //! losing it leaves every redraw behind.

@@ -14,7 +14,7 @@ use crate::config::DirAccess;
 use crate::input::Input;
 use crate::lang::Lang;
 use crate::markdown::display_width;
-use crate::mode::{Mode, Route};
+use crate::mode::Mode;
 use crate::theme;
 use crate::tools::skill::SkillInfo;
 
@@ -123,7 +123,7 @@ impl Setting {
             Setting::Language => if i == 0 { Lang::Ko } else { Lang::En }.name(),
             Setting::DefaultMode => match i.checked_sub(1) {
                 None => lang.cfg_off(),
-                Some(n) => Mode::ALL[n.min(Mode::ALL.len() - 1)].label(lang),
+                Some(n) => Mode::ALL[n.min(Mode::ALL.len() - 1)].label(),
             },
             Setting::Theme => lang.cfg_theme_name(THEMES[i.min(THEMES.len() - 1)]),
             Setting::Update => lang.cfg_update_name(pick(i)),
@@ -344,7 +344,7 @@ pub fn mode(lang: Lang, now: Mode, pick: Option<Mode>) -> Panel {
     let on = pick.unwrap_or(now);
     let mut lines = vec![
         Line::from(Span::styled(
-            format!("{} ∙ {}", lang.current_mode(), now.label(lang)),
+            format!("{} ∙ {}", lang.current_mode(), now.label()),
             Style::default().fg(now.color()).add_modifier(Modifier::BOLD),
         )),
         blank(),
@@ -354,7 +354,7 @@ pub fn mode(lang: Lang, now: Mode, pick: Option<Mode>) -> Panel {
         lines.push(Line::from(vec![
             Span::styled(if cursor { "❯ " } else { "  " }, Style::default().fg(theme::accent())),
             Span::styled(
-                m.label(lang),
+                m.label(),
                 if cursor {
                     Style::default().fg(m.color()).add_modifier(Modifier::BOLD)
                 } else {
@@ -979,6 +979,14 @@ pub fn skills(lang: Lang, skills: &[SkillInfo]) -> Panel {
     Panel::new(lang.title_skills().into(), lines)
 }
 
+/// An artifact, read in the app: its title, the line to its web view, and the body.
+pub fn document(title: &str, link: &str, body: Vec<Line<'static>>) -> Panel {
+    let mut lines =
+        vec![Line::from(Span::styled(link.to_string(), theme::muted())), Line::default()];
+    lines.extend(body);
+    Panel::new(title.to_string(), lines)
+}
+
 /// The `/account` panel — who this node is attached as. Carries a logout button
 /// so the action is one Tab + Enter away instead of remembering the command.
 pub fn account(
@@ -1051,23 +1059,6 @@ pub fn status(lang: Lang, info: &crate::lang::StatusInfo) -> Panel {
         lines.push(kv(lang.total_tokens(), crate::usage::compact(tokens)));
     }
     lines.push(kv(lang.st_cwd(), info.cwd.display().to_string()));
-    match info.pending {
-        Some(Route::Work) => {
-            lines.push(blank());
-            lines.push(Line::from(Span::styled(
-                lang.st_pending_work(),
-                Style::default().fg(theme::warning()),
-            )));
-        }
-        Some(Route::Job) => {
-            lines.push(blank());
-            lines.push(Line::from(Span::styled(
-                lang.st_pending_job(),
-                Style::default().fg(theme::warning()),
-            )));
-        }
-        _ => {}
-    }
     Panel::new(lang.title_status().into(), lines)
 }
 
@@ -1190,68 +1181,54 @@ mod tests {
         panel.lines.iter().map(|l| l.to_string()).collect()
     }
 
-    /// The current mode is marked with ❯ and all four are listed — a mode nobody can
+    /// The current mode is marked with ❯ and all three are listed — a mode nobody can
     /// reach is useless.
     #[test]
     fn the_mode_panel_lists_every_mode_and_marks_the_current_one() {
-        let p = mode(Lang::Ko, Mode::Plan, None);
+        let p = mode(Lang::Ko, Mode::Goal, None);
         assert_eq!(p.title, "모드");
         let lines = text(&p);
         let joined = lines.join("\n");
         for m in Mode::ALL {
-            assert!(joined.contains(m.label(Lang::Ko)), "{m:?} is missing: {joined}");
+            assert!(joined.contains(m.label()), "{m:?} is missing: {joined}");
         }
         // The current one is the only line starting with ❯.
         let marked: Vec<&String> = lines.iter().filter(|l| l.contains('❯')).collect();
         assert_eq!(marked.len(), 1, "{lines:?}");
-        assert!(marked[0].contains("계획"), "{marked:?}");
+        assert!(marked[0].contains("Goal"), "{marked:?}");
         // And it is the one `Enter` would apply, so an untouched panel changes nothing.
-        assert_eq!(p.mode_pick, Some(Mode::Plan));
+        assert_eq!(p.mode_pick, Some(Mode::Goal));
     }
 
     /// **The sentence under the list follows the cursor.** Rows are one line each now — the
     /// sentence beside them made the list ragged, and cut to fit it lost its end.
     #[test]
     fn the_mode_panel_says_the_sentence_of_the_row_the_cursor_is_on() {
-        let p = mode(Lang::Ko, Mode::Normal, Some(Mode::Work));
+        let p = mode(Lang::Ko, Mode::Work, Some(Mode::Goal));
         let lines = text(&p);
         let joined = lines.join("\n");
-        // The cursor sits on 일 and carries that sentence, not the current mode's.
-        assert!(lines.iter().any(|l| l.starts_with('❯') && l.contains('일')), "{lines:?}");
-        assert!(joined.contains("태스크로 쪼갭니다"), "{joined}");
-        assert!(
-            !joined.contains("물어보지 않고"),
-            "the current mode's sentence was drawn: {joined}"
-        );
-        assert_eq!(p.mode_pick, Some(Mode::Work));
-    }
-
-    /// **`**일**` must not reach the screen with its asterisks on.** The mode sentences carry
-    /// markdown and this panel draws plain text — a marker printed raw is a character nobody
-    /// typed, in the middle of the one sentence the panel exists to say.
-    #[test]
-    fn a_markdown_marker_in_a_mode_sentence_is_rendered_not_printed() {
-        let p = mode(Lang::Ko, Mode::Work, None);
-        let joined = text(&p).join("\n");
-        assert!(!joined.contains('*'), "the markers were printed: {joined}");
-        assert!(joined.contains("일(work)"), "the emphasised word lost its company: {joined}");
+        // The cursor sits on Goal and carries that sentence, not the current mode's.
+        assert!(lines.iter().any(|l| l.starts_with('❯') && l.contains("Goal")), "{lines:?}");
+        assert!(joined.contains("마일스톤으로"), "{joined}");
+        assert!(!joined.contains("기본값"), "the current mode's sentence was drawn: {joined}");
+        assert_eq!(p.mode_pick, Some(Mode::Goal));
     }
 
     /// **Every sentence is kept, so the box can be sized for the tallest.** Built from the one on
     /// screen, the box grew and shrank as the arrows moved — and its position with it.
     #[test]
-    fn the_mode_panel_keeps_all_four_sentences_for_sizing() {
-        let p = mode(Lang::Ko, Mode::Normal, Some(Mode::Plan));
+    fn the_mode_panel_keeps_every_sentence_for_sizing() {
+        let p = mode(Lang::Ko, Mode::Work, Some(Mode::Ghost));
         assert_eq!(p.foot.len(), Mode::ALL.len(), "{:?}", text(&p));
         let joined: String = p.foot.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n");
-        for word in ["물어보지", "돌리지", "쪼갭니다", "되묻는"] {
+        for word in ["기본값", "마일스톤으로", "기억을"] {
             assert!(joined.contains(word), "{word} missing from the foot: {joined}");
         }
         // The one on screen is the last line of the body — the agreement `body_and_foot` keeps.
         let (body, foot) = p.body_and_foot();
         assert_eq!(body.len(), p.lines.len() - 1);
         assert!(
-            foot.is_some_and(|f| f.to_string().contains("먼저 할 일을")),
+            foot.is_some_and(|f| f.to_string().contains("기억을")),
             "the sentence for the row under the cursor is not the one shown"
         );
     }
@@ -1494,7 +1471,6 @@ mod tests {
             mode: "work",
             cwd: std::path::Path::new("/tmp/zyris"),
             usage: &Usage { model: Some("claude-opus-5-1m".into()), ..Usage::default() },
-            pending: None,
         };
         let p = status(Lang::Ko, &info);
         let joined = text(&p).join("\n");
@@ -1510,7 +1486,7 @@ mod tests {
     fn the_account_panel_carries_a_logout_button() {
         let p = account(Lang::Ko, "루마", "me@standoor.org", "user-1", None, None, &[]);
         assert_eq!(p.button, Some(PanelButton::Logout));
-        let p = mode(Lang::Ko, Mode::Normal, None);
+        let p = mode(Lang::Ko, Mode::Work, None);
         assert_eq!(p.button, None, "a panel without an action must not show a button");
     }
 
@@ -1534,7 +1510,7 @@ mod tests {
     fn the_config_form_shows_every_setting_with_its_current_value() {
         let cfg = crate::config::Config {
             dir_access: DirAccess::Allow,
-            default_mode: Some(Mode::Job),
+            default_mode: Some(Mode::Ghost),
             ..Default::default()
         };
         let p = config(Lang::Ko, cfg);
@@ -1660,7 +1636,7 @@ mod tests {
     fn the_draft_starts_from_the_settings_it_was_given() {
         let cfg = crate::config::Config {
             dir_access: DirAccess::Allow,
-            default_mode: Some(Mode::Plan),
+            default_mode: Some(Mode::Goal),
             ..Default::default()
         };
         let p = config(Lang::En, cfg);

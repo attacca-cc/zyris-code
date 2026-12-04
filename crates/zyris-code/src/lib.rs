@@ -7,6 +7,7 @@
 //! Integration tests (`tests/`) can't see the binary, so the modules are made public here.
 
 pub mod app;
+pub mod artifact;
 pub mod atomic;
 pub mod cli;
 pub mod clipboard;
@@ -29,6 +30,7 @@ pub mod mode;
 pub mod newproject;
 pub mod notice;
 pub mod panel;
+pub mod peering;
 pub mod picker;
 pub mod plan;
 pub mod plugin;
@@ -40,6 +42,7 @@ pub mod rows;
 pub mod runtime;
 pub mod scroll;
 pub mod selection;
+pub mod sidebar;
 pub mod term;
 pub mod theme;
 pub mod timeline;

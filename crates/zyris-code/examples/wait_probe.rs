@@ -88,7 +88,7 @@ async fn main() -> ExitCode {
     // The probe has no screen. With nowhere for the gate to ask, **it's set to auto mode** —
     // this probe's job is to measure the waiting path, not the approval path.
     let bridge = zyris_code::tools::bridge::Bridge::new();
-    bridge.sync(zyris_code::mode::Mode::Job, &Default::default(), false);
+    bridge.sync(&Default::default());
 
     // **What this probe asks for has to be said before the credential is built.** `request_scopes`
     // used to sit in the builder chain below; the grant is approved once against the list the

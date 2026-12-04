@@ -364,7 +364,7 @@ impl Runner {
                     if let Some(hook) = &self.on_connect {
                         tokio::spawn(hook(conn.clone()));
                     }
-                    if self.serve_until_closed(&conn).await {
+                    if self.serve_until_closed(&conn, up).await {
                         return Ok(());
                     }
                     if up.elapsed() >= self.config.stable_after {
@@ -408,10 +408,21 @@ impl Runner {
     }
 
     /// Hold a live connection until it drops or the operator interrupts. `true` means shut down.
-    async fn serve_until_closed(&self, conn: &Connection) -> bool {
+    ///
+    /// **A drop is logged with what it takes to tell one cause from another**: which connection,
+    /// how long it had lived, and the full reason. "Connection reset without closing handshake" on
+    /// its own reads the same whether the server redeployed, a proxy cut an idle socket at a fixed
+    /// age, or the network went away — the age is what separates them (reported 2026-12-05).
+    async fn serve_until_closed(&self, conn: &Connection, up: Instant) -> bool {
         tokio::select! {
             reason = conn.closed() => {
-                tracing::warn!(%reason, "disconnected");
+                tracing::warn!(
+                    reason = %format!("{reason:#}"),
+                    conn_id = %conn.info().conn_id,
+                    node_id = %conn.info().node_id,
+                    up_secs = up.elapsed().as_secs(),
+                    "disconnected"
+                );
                 false
             }
             _ = tokio::signal::ctrl_c() => {

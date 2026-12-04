@@ -26,8 +26,8 @@ pub mod work;
 use std::path::PathBuf;
 
 use zyris::NodeBuilder;
+use zyris_capkit::terminal::PtyTerminal;
 use zyris_caps::TerminalServer;
-use zyris_terminal::PtyTerminal;
 
 use bridge::Bridge;
 use edit::{CodeEditServer, LocalEdit};
@@ -123,16 +123,10 @@ pub fn announce(
     // capability separately, so a list held per wrapper would drift the moment one was rebuilt.
     bridge.set_hooks(crate::plugin::hooks(&crate::plugin::active(&cwd)));
 
-    // What goes in the session besides **which node this is**: this repo's conventions
-    // (`CLAUDE.md`·`AGENTS.md`), then the skill list. Conventions come first: they must be
-    // followed no matter what, while skills are only used when relevant. The node block is put in
-    // front by `Bridge::preamble` when a session is made, because only a connection has a path.
-    let parts = [crate::instructions::preamble(&cwd), skill::preamble(&skills)];
-    let joined: Vec<String> = parts.into_iter().flatten().collect();
-    bridge.set_preamble(cwd.clone(), (!joined.is_empty()).then(|| joined.join("\n\n")));
+    let rules = Rules::new(cwd.clone()).with_skills(skill::preamble(&skills));
 
     node.capability(Gate::new(skill::SkillServer(skills), bridge.clone()))
-        .capability(Gate::new(rules::RulesCapServer(Rules::new(cwd.clone())), bridge.clone()))
+        .capability(Gate::new(rules::RulesCapServer(rules), bridge.clone()))
         .capability(Gate::new(ReadOnlyFileIo::new(cwd.clone()), bridge.clone()))
         // Search is reading too. But **paths going outside are asked about even when read-only.**
         .capability(Gate::new(search::SearchServer(search::LocalSearch::new(cwd)), bridge.clone()))
@@ -148,7 +142,7 @@ pub fn announce(
             bridge.clone(),
         ))
         // **The repository you are in and the place it is hosted, as one capability.** Git as
-        // tools rather than shell text, because reading has to work in plan mode, a commit has to
+        // tools rather than shell text, because a commit has to
         // pick up the signing key by itself, and a push has to authenticate without the token
         // ever reaching a command line ‒ none of which `terminal.exec` can do. And GitHub without
         // needing `gh` on the machine, announced whether or not anybody has signed in: the tools

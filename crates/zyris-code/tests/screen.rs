@@ -95,7 +95,7 @@ fn a_rule_separates_the_input_box_from_the_bottom_bar() {
     assert!(lines[lines.len() - 2].starts_with('─'), "no rule:\n{screen}");
     // The default screen language is English (the `lang::Lang` default). We look at the mode name in the bottom bar.
     assert!(
-        lines[lines.len() - 1].contains("normal"),
+        lines[lines.len() - 1].contains("Work"),
         "the bottom line is not the status bar:\n{screen}"
     );
 }
@@ -140,7 +140,7 @@ fn a_user_message_appears_above_the_input() {
 ///
 /// Every user line in this suite used to be injected as a server event, so nobody ever checked
 /// the one thing a person does first — type something and look for it. Without the local echo it
-/// is missing for the whole round trip, and in 일/작업 mode the first message rides inside
+/// is missing for the whole round trip, and the first message rides inside
 /// `ZNewJob::message` and may never come back at all.
 #[test]
 fn what_was_just_submitted_is_on_screen_without_waiting_for_the_server() {
@@ -682,7 +682,7 @@ fn the_plan_unfolds_under_the_line_that_counts_it() {
     assert!(lines[at + 2].contains("2. 빌드 돌리기"), "{screen}");
     // Everything below the plan is where it always was.
     assert!(lines[lines.len() - 2].starts_with('─'), "the rule moved:\n{screen}");
-    assert!(lines[lines.len() - 1].contains("일반"), "the bottom bar moved:\n{screen}");
+    assert!(lines[lines.len() - 1].contains("Work"), "the bottom bar moved:\n{screen}");
 }
 
 /// **The `/github` screen draws both rows and never the token.** A form whose pure side is right
@@ -917,11 +917,11 @@ fn the_mode_and_agent_sit_at_the_left_of_the_bottom_bar() {
     s.agent = "Main Agent".into();
     let screen = dump(&mut s, 40, 10);
     let bottom = screen.lines().last().unwrap();
-    assert!(bottom.trim_start().starts_with("normal"), "the mode is not flush left: {bottom:?}");
+    assert!(bottom.trim_start().starts_with("Work"), "the mode is not flush left: {bottom:?}");
     assert!(bottom.contains("Main Agent"), "no agent: {bottom:?}");
 }
 
-/// Shift+Tab cycles normal → plan → work → job → normal.
+/// Shift+Tab cycles Work → Goal → Ghost → Work.
 ///
 /// **If you add a mode without updating `Mode::next`, the new mode can never be reached by key** —
 /// a mode you can only reach via `/mode` is used by nobody.
@@ -933,7 +933,7 @@ fn shift_tab_cycles_the_mode() {
 
     let mut s = State::new();
     let key = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
-    for expected in [Mode::Plan, Mode::Work, Mode::Job, Mode::Normal] {
+    for expected in [Mode::Goal, Mode::Ghost, Mode::Work] {
         for a in on_key(&s, key) {
             apply(&mut s, &a);
         }
@@ -941,7 +941,7 @@ fn shift_tab_cycles_the_mode() {
     }
 }
 
-/// The bottom bar must say **in text which mode it is in**. That is the only way to tell the four apart by eye.
+/// The bottom bar must say **in text which mode it is in**. That is the only way to tell them apart by eye.
 #[test]
 fn the_status_bar_names_the_mode_it_is_in() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -951,7 +951,7 @@ fn the_status_bar_names_the_mode_it_is_in() {
     let key = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
     // **Only look at the very bottom line.** Searching the whole screen could accidentally catch other text in the
     // activity line, letting an empty bottom bar pass as green.
-    for expected in ["plan", "work", "job", "normal"] {
+    for expected in ["Goal", "Ghost", "Work"] {
         for a in on_key(&s, key) {
             apply(&mut s, &a);
         }
@@ -1562,13 +1562,13 @@ fn the_panel_overlays_the_conversation_and_takes_the_keys() {
 
     let mut s = State::new();
     s.lang = zyris_code::lang::Lang::Ko;
-    s.mode = zyris_code::mode::Mode::Job;
+    s.mode = zyris_code::mode::Mode::Ghost;
     run_command(&mut s, "/mode");
 
     let screen = dump(&mut s, 70, 18);
     assert!(screen.contains("모드"), "no title\n{screen}");
     assert!(screen.contains('❯'), "the current mode is not marked\n{screen}");
-    assert!(screen.contains("job"), "the current mode name is missing\n{screen}");
+    assert!(screen.contains("Ghost"), "the current mode name is missing\n{screen}");
     assert!(screen.contains("Esc 닫기"), "no close hint\n{screen}");
 
     // While the panel is up, typed characters must not leak into the input box.
@@ -1585,15 +1585,15 @@ fn the_panel_overlays_the_conversation_and_takes_the_keys() {
     }
     assert_eq!(
         s.panel.as_ref().unwrap().mode_pick,
-        Some(zyris_code::mode::Mode::Normal),
+        Some(zyris_code::mode::Mode::Work),
         "↓ did not move the cursor to the row below the last"
     );
-    assert_eq!(s.mode, zyris_code::mode::Mode::Job, "moving the cursor applied a mode");
+    assert_eq!(s.mode, zyris_code::mode::Mode::Ghost, "moving the cursor applied a mode");
     for a in on_key(&s, key(KeyCode::Esc)) {
         apply(&mut s, &a);
     }
     assert!(s.panel.is_none(), "Esc did not close the panel");
-    assert_eq!(s.mode, zyris_code::mode::Mode::Job, "Esc applied the mode the cursor was on");
+    assert_eq!(s.mode, zyris_code::mode::Mode::Ghost, "Esc applied the mode the cursor was on");
 }
 
 /// The two create rows behave differently. **Sessions are created right away; projects go through a form.**
@@ -1961,7 +1961,7 @@ fn usage_is_dropped_when_the_bottom_bar_is_too_narrow() {
     };
     let screen = dump(&mut s, 40, 12);
     let bar = screen.lines().last().unwrap_or_default();
-    assert!(bar.contains("일반"), "mode·agent must stay: {bar:?}");
+    assert!(bar.contains("Work"), "mode·agent must stay: {bar:?}");
     assert!(!bar.contains("크레딧"), "usage leaked onto a line too narrow for it: {bar:?}");
 }
 
@@ -2455,7 +2455,7 @@ fn the_create_row_is_coloured_apart_from_the_list() {
 fn the_default_mode_is_not_just_grey() {
     let mut s = State::new();
     let y = 24 - 1;
-    assert_eq!(cell_fg(&mut s, 80, 24, 0, y), Some(zyris_code::theme::success()));
+    assert_eq!(cell_fg(&mut s, 80, 24, 2, y), Some(zyris_code::theme::success()));
 }
 
 /// The divider above the input carries the working directory and what git says about it.
