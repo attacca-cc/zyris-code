@@ -224,14 +224,42 @@ mod tests {
         assert_eq!(for_the_tool("한a", true), [0xFF, 0xFE, 0x5C, 0xD5, 0x61, 0x00]);
     }
 
-    /// **Hangul survives the round trip through the real Windows clipboard** — the reason
-    /// `clip.exe` was once left out.
+    /// Experiment: which way of filling the Windows clipboard leaves exactly the text on it.
     #[test]
     #[cfg(windows)]
     fn windows_copies_and_reads_back_hangul() {
-        assert!(through_a_tool("한글 clip ✓"));
-        // The writer is a thread of its own; give it time to finish.
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        assert_eq!(read().as_deref(), Some("한글 clip ✓"));
+        use std::process::{Command, Stdio};
+        let text = "한글 clip ✓";
+        let points = || {
+            let out = Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "[int[]][char[]](Get-Clipboard -Raw) -join ','",
+                ])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let feed = |program: &str, args: &[&str], bytes: Vec<u8>| {
+            let mut child = Command::new(program).args(args).stdin(Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(&bytes).unwrap();
+            child.wait().unwrap();
+        };
+        let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let mut report = Vec::new();
+        feed("clip.exe", &[], for_the_tool(text, true));
+        report.push(format!("clip+bom: {} read={:?}", points(), read()));
+        feed("clip.exe", &[], utf16);
+        report.push(format!("clip nobom: {} read={:?}", points(), read()));
+        feed(
+            "powershell.exe",
+            &["-NoProfile", "-NonInteractive", "-Command", "[Console]::InputEncoding=New-Object System.Text.UTF8Encoding $false; Set-Clipboard -Value ([Console]::In.ReadToEnd())"],
+            text.as_bytes().to_vec(),
+        );
+        report.push(format!("ps: {} read={:?}", points(), read()));
+        let want: Vec<String> = text.encode_utf16().map(|u| u.to_string()).collect();
+        panic!("want {}\n{}", want.join(","), report.join("\n"));
     }
 }
