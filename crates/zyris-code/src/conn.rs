@@ -448,8 +448,6 @@ pub struct Opened {
     pub id: String,
     /// Whether the first message already rode along on the open request.
     pub sent: bool,
-    /// What was just opened. `None` when nothing new was opened ‒ the screen only announces then.
-    pub announced: Option<(Route, String)>,
 }
 
 impl Session {
@@ -644,7 +642,7 @@ impl Session {
             Route::Work => self.open_work(api, agent_id, message).await,
             Route::Session => {
                 let id = self.ensure(api, agent_id).await?;
-                Ok(Opened { id, sent: false, announced: None })
+                Ok(Opened { id, sent: false })
             }
         }
     }
@@ -688,11 +686,7 @@ impl Session {
             .ok_or_else(|| anyhow!(crate::lang::current().job_no_session(&job.id)))?;
         remember_session(&id);
         self.id = Some(id.clone());
-        let route = match plan_mode {
-            true => Route::Plan,
-            false => Route::Job,
-        };
-        Ok(Opened { id, sent: true, announced: Some((route, job.id)) })
+        Ok(Opened { id, sent: true })
     }
 
     /// **The first message becomes the goal** (`ZNewWork::message`). That's why `sent` is true.
@@ -718,7 +712,7 @@ impl Session {
         let id = planner_session(api, &work).await?;
         remember_session(&id);
         self.id = Some(id.clone());
-        Ok(Opened { id, sent: true, announced: Some((Route::Work, work.id)) })
+        Ok(Opened { id, sent: true })
     }
 }
 

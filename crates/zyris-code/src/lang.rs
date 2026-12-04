@@ -388,32 +388,6 @@ impl Lang {
         }
     }
 
-    /// After opening. **It says which one opened by id** — that's what's needed to find it on the attacca side.
-    pub fn opened_work(self, id: &str) -> String {
-        match self {
-            Lang::Ko => format!("work **{id}**을 열었습니다. 여기서 계획을 두고 얘기하면 됩니다."),
-            Lang::En => format!("Opened work **{id}**. Talk the plan over right here."),
-        }
-    }
-    pub fn opened_job(self, id: &str) -> String {
-        match self {
-            Lang::Ko => format!("job **{id}**을 걸었습니다. 도는 것을 여기서 봅니다."),
-            Lang::En => format!("Queued job **{id}**. Watch it run right here."),
-        }
-    }
-
-    /// **Says what will happen next, not just that something opened.** A plan-mode job answers with
-    /// a plan and then waits, and a person who does not know that is left watching a job that looks
-    /// like it stopped halfway.
-    pub fn opened_plan(self, id: &str) -> String {
-        match self {
-            Lang::Ko => format!("계획 **{id}**을 걸었습니다. 조사한 뒤 계획을 내놓고 기다립니다."),
-            Lang::En => {
-                format!("Planning **{id}**. It will investigate, hand back a plan, and wait.")
-            }
-        }
-    }
-
     // ── The plan waiting to be approved
     pub fn plan_title(self) -> &'static str {
         self.pick("계획", "Plan")

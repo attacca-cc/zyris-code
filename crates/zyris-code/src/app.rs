@@ -7861,7 +7861,7 @@ async fn flush_queue(
     let agent_id = agent_id.as_str();
     while let Some(text) = state.queued.first().cloned() {
         match send(api, session, agent_id, &text, state.last_cursor, state.mode, tx).await {
-            Ok(announced) => {
+            Ok(()) => {
                 state.queued.remove(0);
                 // **A held message goes up when it really goes out, not when it was typed.**
                 // Until then it is still editable — ↑ pulls it back out of the queue — and an
@@ -7869,12 +7869,6 @@ async fn flush_queue(
                 // ever sent. The same rule `remember_sent` follows on the next line.
                 state.timeline.echo(text.as_str());
                 state.remember_sent(&text);
-                // **The first queued message can open a work or job too.** Change the mode
-                // while work is running and hold a message, and that message becomes the
-                // goal — so the opening has to be announced here as well.
-                if let Some(said) = opened_text(state.lang, announced) {
-                    state.timeline.say(said);
-                }
             }
             Err(e) => {
                 state.set_error(e.to_string());
@@ -7918,8 +7912,11 @@ fn restage(state: &State, session: &mut Session) {
     session.set_route(route);
 }
 
-/// Sends one message `apply` put in the outbox, and says what it opened — or, when it could not
-/// go, gives it back (`State::unsend`).
+/// Sends one message `apply` put in the outbox — or, when it could not go, gives it back
+/// (`State::unsend`).
+///
+/// **What it opened is not announced** (user decision, 2026-12-05): the id said nothing a person
+/// acts on, and the conversation it opened is already on screen.
 async fn deliver(
     api: &Arc<AttaccaApiClient>,
     state: &mut State,
@@ -7932,13 +7929,8 @@ async fn deliver(
         state.unsend(text, why);
         return;
     }
-    match send(api, session, agent_id, text, state.last_cursor, state.mode, tx).await {
-        Ok(announced) => {
-            if let Some(said) = opened_text(state.lang, announced) {
-                state.timeline.say(said);
-            }
-        }
-        Err(e) => state.unsend(text, e.to_string()),
+    if let Err(e) = send(api, session, agent_id, text, state.last_cursor, state.mode, tx).await {
+        state.unsend(text, e.to_string());
     }
 }
 
@@ -7965,22 +7957,6 @@ async fn ensure_agent(
     }
 }
 
-/// What to say about what was newly opened. **`None` means say nothing** — a line per
-/// message when all that happened was appending would bury the conversation under it.
-///
-/// There are two send paths (the input and the queue), so it lives here in one place.
-fn opened_text(
-    lang: crate::lang::Lang,
-    announced: Option<(crate::mode::Route, String)>,
-) -> Option<String> {
-    match announced? {
-        (crate::mode::Route::Work, id) => Some(lang.opened_work(&id)),
-        (crate::mode::Route::Job, id) => Some(lang.opened_job(&id)),
-        (crate::mode::Route::Plan, id) => Some(lang.opened_plan(&id)),
-        (crate::mode::Route::Session, _) => None,
-    }
-}
-
 async fn send(
     api: &Arc<AttaccaApiClient>,
     session: &mut Session,
@@ -7989,7 +7965,7 @@ async fn send(
     after: Option<i64>,
     mode: Mode,
     tx: &mpsc::UnboundedSender<AppMsg>,
-) -> anyhow::Result<Option<(crate::mode::Route, String)>> {
+) -> anyhow::Result<()> {
     let opened = session.open_for(api, agent_id, text, mode).await?;
     let id = opened.id;
     // **For jobs and works the opening request already consumed the first message**
@@ -8006,7 +7982,7 @@ async fn send(
     // opened, so it is never seen — the sent message disappears from the transcript. If
     // nothing has been seen yet, re-read from 0.
     spawn_stream(Arc::clone(api), session, id, Some(after.unwrap_or(0)), tx.clone());
-    Ok(opened.announced)
+    Ok(())
 }
 
 /// Reads the turn stream in the background and forwards it as actions.
