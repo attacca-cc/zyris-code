@@ -300,6 +300,11 @@ pub enum Action {
     /// The moment it was released. If it never moved, count it as a click.
     Release,
     ClearSelection,
+    /// Put the selection on the clipboard (`Ctrl+C` over a selection, `Ctrl+Shift+C` always).
+    /// I/O only, like `Repaint` — the generic rule in `apply` then drops the highlight.
+    Copy,
+    /// Read the system clipboard and paste it (`Ctrl+V`). I/O only; it comes back as a `Paste`.
+    PasteClipboard,
     /// Redraw the whole screen. Changes no state at all — only the I/O side handles it.
     Repaint,
     /// Stop the process for the shell's job control (Ctrl+Z). I/O only, like `Repaint`.
@@ -1413,6 +1418,20 @@ pub struct ScreenLink {
 /// the byte `0x08`, which it reports as `Ctrl+h`. Nothing here was bound to that, so on those
 /// terminals nothing could be deleted at all. Mapped once, here, so the input, the forms and every
 /// list's query all get it.
+/// **A Ctrl chord is one key whatever case its letter arrived in.**
+///
+/// The Windows console reports the letter in the case Shift and Caps Lock give it, so with Caps
+/// Lock on `Ctrl+C` came as `Ctrl+'C'` and matched none of the arms below — the way out was dead.
+/// Whether Shift was held is the modifier's to say, not the letter's.
+fn ctrl_chord_as_sent(key: KeyEvent) -> KeyEvent {
+    match key.code {
+        KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::CONTROL) && c.is_uppercase() => {
+            KeyEvent { code: KeyCode::Char(c.to_ascii_lowercase()), ..key }
+        }
+        _ => key,
+    }
+}
+
 fn backspace_as_sent(key: KeyEvent) -> KeyEvent {
     if key.code == KeyCode::Char('h') && key.modifiers == KeyModifiers::CONTROL {
         KeyEvent { code: KeyCode::Backspace, modifiers: KeyModifiers::NONE, ..key }
@@ -1518,10 +1537,20 @@ pub fn on_key(state: &State, key: KeyEvent) -> Vec<Action> {
     if key.kind == KeyEventKind::Release {
         return vec![];
     }
-    let key = backspace_as_sent(key);
+    let key = backspace_as_sent(ctrl_chord_as_sent(key));
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    // **Copy and paste come before every surface, as quitting does.** `Ctrl+Shift+C` is the
+    // terminal's copy key and must never count towards a quit (issue #55). A terminal without the
+    // kitty protocol sends it as the very byte `Ctrl+C` is, so `Ctrl+C` over a selection copies
+    // too — the highlight goes with it (`apply`), and the next press is the quit again.
+    if ctrl && key.code == KeyCode::Char('c') && (shift || state.selection.is_some()) {
+        return vec![Action::Copy];
+    }
+    if ctrl && key.code == KeyCode::Char('v') {
+        return vec![Action::PasteClipboard];
+    }
     // **Ctrl+C passes every surface below.** Stopping or quitting must never be trapped behind a
     // window, a form or a list — each of them is skipped for this key, and it reaches the arm at
     // the bottom.
@@ -1732,8 +1761,8 @@ pub fn on_key(state: &State, key: KeyEvent) -> Vec<Action> {
         // **Ctrl+C quits and nothing else.** It used to stop the running turn first and quit on
         // the second press, which made one key mean two things — and the one a person did not
         // intend is the one that cannot be taken back. **Esc is the key that stops a turn, and it
-        // is the only one** (2026-09-15). Copy is not here either: the selected text goes to the
-        // clipboard the moment the mouse is released.
+        // is the only one** (2026-09-15). Copy was decided at the top: this arm is only reached
+        // with nothing selected.
         KeyCode::Char('c') if ctrl => {
             // **Two presses, so one accident does not close the window.** A turn running, or a
             // stop that never took because the server hung, no longer stands between the press
@@ -2595,7 +2624,7 @@ pub fn apply(state: &mut State, action: &Action) {
         }
         // Repainting is the screen's business alone. No state changes, so there is nothing
         // to do here.
-        Action::Repaint | Action::Suspend => {}
+        Action::Repaint | Action::Suspend | Action::Copy | Action::PasteClipboard => {}
         // **The box goes up empty and the rows arrive later.** The I/O side only starts the
         // fetch; it no longer waits for it, so putting the placeholder here is safe (`apply`
         // runs after that arm) and it is what makes ← respond the instant it is pressed.
@@ -4064,6 +4093,38 @@ fn copy_out(state: &mut State) {
     }
 }
 
+/// The I/O half of the copy and paste keys, for both loops. Called before `apply`, which drops
+/// the highlight the copy reads.
+///
+/// **A key always answers.** The release already copied silently; somebody pressing a key is
+/// asking whether it worked.
+fn clipboard_key(state: &mut State, action: &Action, tx: &mpsc::UnboundedSender<AppMsg>) {
+    match action {
+        Action::Copy => {
+            let said = match &state.selection {
+                None => state.lang.nothing_selected(),
+                Some(text) if crate::clipboard::export(text, state.caps.osc52) => {
+                    state.lang.copied()
+                }
+                Some(_) => state.lang.copy_not_sent(),
+            };
+            state.set_status(said);
+        }
+        // **Off the loop**: the clipboard tool is a process, and a slow one must not hold keys.
+        Action::PasteClipboard => {
+            let (tx, lang) = (tx.clone(), state.lang);
+            tokio::task::spawn_blocking(move || {
+                let action = match crate::clipboard::read() {
+                    Some(text) => Action::Paste(paste_text(&text)),
+                    None => Action::Frame(Frame::Notice(lang.paste_not_read().to_string())),
+                };
+                let _ = tx.send((None, action));
+            });
+        }
+        _ => {}
+    }
+}
+
 /// Opens a URL in the OS's default browser, spawned so it never blocks the draw loop.
 ///
 /// This is the emulator-independent half of link opening: the transcript also wraps link
@@ -5083,6 +5144,7 @@ async fn run_inner(
                             if matches!(action, Action::Suspend) {
                                 suspend(terminal, state.caps);
                             }
+                            clipboard_key(&mut state, &action, &tx);
                             apply(&mut state, &action);
                         }
                     }
@@ -5474,6 +5536,9 @@ async fn run_inner(
                             repaint(terminal);
                         }
                         Action::Suspend => suspend(terminal, state.caps),
+                        Action::Copy | Action::PasteClipboard => {
+                            clipboard_key(&mut state, &action, &tx)
+                        }
                         // **A gesture is drawn by the frame tick, not once per event.** The wheel
                         // and the pointer both arrive in bursts — dozens of notches, hundreds of
                         // motion samples — and each one only moves the screen a little. Drawn per
@@ -10022,18 +10087,56 @@ mod tests {
         assert_eq!(s.scroll.top, 87);
     }
 
-    /// **Ctrl+C never copies, even with a selection.** It is the key that closes the window —
-    /// copy is not on a key at all, because the selection goes to the clipboard when the mouse is
-    /// released, and one key with several meanings is how the wrong thing happens.
+    /// **Ctrl+C over a selection copies, and the press after it is the quit again** — the copy
+    /// drops the highlight. A terminal without the kitty protocol sends `Ctrl+Shift+C` as this
+    /// very key, which is how reaching for the terminal's copy closed the window (issue #55).
     #[test]
-    fn ctrl_c_never_copies_even_with_a_selection() {
+    fn ctrl_c_copies_a_selection_before_it_quits() {
         let mut s = state();
         s.selection = Some("고른 것".into());
         s.running = true;
-        assert_eq!(
-            on_key(&s, key(KeyCode::Char('c'), KeyModifiers::CONTROL)),
-            vec![Action::ArmQuit]
-        );
+        let c = key(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(on_key(&s, c), vec![Action::Copy]);
+        apply(&mut s, &Action::Copy);
+        assert!(s.selection.is_none(), "the highlight outlived its copy");
+        assert!(!s.quit_pending(), "a copy counted towards the quit");
+        assert_eq!(on_key(&s, c), vec![Action::ArmQuit]);
+    }
+
+    /// **Ctrl+Shift+C never quits**, selection or not, behind any window, and in either case the
+    /// Windows console may report its letter in.
+    #[test]
+    fn ctrl_shift_c_is_copy_and_never_the_quit() {
+        let mut s = state();
+        let both = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
+        for code in [KeyCode::Char('c'), KeyCode::Char('C')] {
+            assert_eq!(on_key(&s, key(code, both)), vec![Action::Copy]);
+        }
+        apply(&mut s, &Action::ArmQuit);
+        assert_eq!(on_key(&s, key(KeyCode::Char('c'), both)), vec![Action::Copy]);
+        apply(&mut s, &Action::Copy);
+        assert!(!s.quit_pending(), "the armed quit survived another key");
+    }
+
+    /// **Caps Lock does not take the Ctrl keys away.** The Windows console reports the letter
+    /// upper-cased with only Ctrl held, and that matched no arm at all.
+    #[test]
+    fn a_ctrl_chord_is_read_whatever_case_its_letter_came_in() {
+        let s = state();
+        let caps = |c| on_key(&s, key(KeyCode::Char(c), KeyModifiers::CONTROL));
+        assert_eq!(caps('C'), vec![Action::ArmQuit]);
+        assert_eq!(caps('L'), vec![Action::Repaint]);
+        assert_eq!(caps('H'), vec![Action::Backspace]);
+    }
+
+    /// **Ctrl+V asks for the clipboard from anywhere**; where it lands is `Paste`'s to decide.
+    #[test]
+    fn ctrl_v_pastes_the_clipboard() {
+        let mut s = state();
+        let v = key(KeyCode::Char('v'), KeyModifiers::CONTROL);
+        assert_eq!(on_key(&s, v), vec![Action::PasteClipboard]);
+        s.picker = Some(crate::picker::Picker::loading_projects());
+        assert_eq!(on_key(&s, v), vec![Action::PasteClipboard]);
     }
 
     /// **Esc is the only key that stops a turn.** Ctrl+C used to stop it first and quit on the

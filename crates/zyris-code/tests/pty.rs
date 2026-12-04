@@ -392,6 +392,31 @@ fn ctrl_c_twice_ends_the_app() {
     assert!(app.wait_for_exit().is_some(), "the app did not end after Ctrl+C:\n{}", app.text());
 }
 
+/// **Reaching for the terminal's copy key does not close the window** (issue #55).
+///
+/// `Ctrl+Shift+C` arrives two ways. With the kitty protocol it is its own sequence; without, it
+/// is the very byte `Ctrl+C` is — and there what tells the two apart is that something is
+/// selected. Unix only: the bytes are the unix encodings.
+#[cfg(unix)]
+#[test]
+fn the_copy_key_twice_does_not_end_the_app() {
+    let _turn = one_at_a_time();
+    let mut app = Session::start();
+    app.wait_until_ready();
+    // The kitty spelling of Ctrl+Shift+C, twice.
+    app.send(b"\x1b[99;6u");
+    std::thread::sleep(Duration::from_millis(300));
+    app.send(b"\x1b[99;6u");
+    assert!(app.type_and_see("kitty"), "Ctrl+Shift+C twice ended the app:\n{}", app.text());
+    // A drag along the bottom row, then the legacy byte twice: a copy, then an armed quit.
+    app.send(b"\x1b[<0;2;30M\x1b[<32;12;30M\x1b[<0;12;30m");
+    std::thread::sleep(Duration::from_millis(300));
+    app.send(b"\x03");
+    std::thread::sleep(Duration::from_millis(300));
+    app.send(b"\x03");
+    assert!(app.type_and_see("legacy"), "copying a selection ended the app:\n{}", app.text());
+}
+
 /// **The terminal is handed back.** Leaving the alternate screen, mouse tracking or line wrapping
 /// switched on leaves the shell behind it unusable in a way that outlives the process — and it is
 /// invisible from inside the app, so only a test that watches the bytes on the way out can see it.
