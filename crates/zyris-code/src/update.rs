@@ -211,7 +211,7 @@ pub fn install_dir() -> Option<PathBuf> {
 fn exe_path() -> Option<PathBuf> {
     static EXE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     EXE.get_or_init(|| {
-        let exe = std::env::current_exe().ok()?;
+        let exe = without_deleted_mark(std::env::current_exe().ok()?);
         let resolved = std::fs::canonicalize(&exe).unwrap_or(exe);
         match resolved.to_str().and_then(strip_extended_prefix) {
             Some(ordinary) => Some(PathBuf::from(ordinary)),
@@ -219,6 +219,22 @@ fn exe_path() -> Option<PathBuf> {
         }
     })
     .clone()
+}
+
+/// The path a replaced running binary was started from, without the ` (deleted)` Linux appends.
+///
+/// **The lock above only covers a replace that happens during `install`.** A window left open
+/// across a release finds its file already replaced — by another window's update, or a manual
+/// install — the first time it asks, and the new binary sits at exactly the path the mark hides.
+/// Always compiled, so it is tested everywhere; a path that exists is never touched.
+fn without_deleted_mark(exe: PathBuf) -> PathBuf {
+    if exe.exists() {
+        return exe;
+    }
+    match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+        Some(original) => PathBuf::from(original),
+        None => exe,
+    }
 }
 
 /// Turn a Windows extended-length path (`\\?\C:\…`, or the UNC form `\\?\UNC\server\share`) into
@@ -743,5 +759,26 @@ mod tests {
         // Anything without the prefix is left for the caller to keep as-is.
         assert_eq!(strip_extended_prefix(r"C:\Program Files\zyris-code"), None);
         assert_eq!(strip_extended_prefix("/home/ruma/.local/bin"), None);
+    }
+
+    /// **A binary replaced while this process ran is still restarted at its own path.** Once
+    /// something else has installed over it, Linux names the running file
+    /// `/home/ruma/.local/bin/zyris-code (deleted)`, and `/update` in a window left open across a
+    /// release exec'd exactly that — "No such file or directory" (reported 2026-12-05).
+    #[test]
+    fn a_running_binary_that_was_replaced_is_found_at_its_own_path() {
+        assert_eq!(
+            without_deleted_mark(PathBuf::from("/home/ruma/.local/bin/zyris-code (deleted)")),
+            PathBuf::from("/home/ruma/.local/bin/zyris-code"),
+        );
+        // A path that really exists is never touched, whatever it is called.
+        let dir = tempfile::tempdir().unwrap();
+        let odd = dir.path().join("zyris-code (deleted)");
+        std::fs::write(&odd, b"").unwrap();
+        assert_eq!(without_deleted_mark(odd.clone()), odd);
+        assert_eq!(
+            without_deleted_mark(PathBuf::from("/usr/bin/zyris-code")),
+            PathBuf::from("/usr/bin/zyris-code"),
+        );
     }
 }
