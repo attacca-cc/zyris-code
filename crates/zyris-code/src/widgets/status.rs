@@ -27,8 +27,6 @@ const PROJECT_WIDTH: usize = 16;
 
 /// The mode·agent·project group. Pure, so a test can read it without a terminal.
 pub fn left_spans(state: &State) -> Vec<Span<'static>> {
-    // Attach at the far left — aligns with the dot of the status line directly above.
-    //
     // No spaces around the middle dot. Mode and agent are meant to be read as **one set**, so a gap
     // makes them look like two separate pieces of info — close together, the eye takes them in at once.
     let mut left = vec![
@@ -66,7 +64,14 @@ pub fn left_spans(state: &State) -> Vec<Span<'static>> {
     left
 }
 
+/// Blank cells kept at each end of the bar, so neither end reads as part of the frame.
+const MARGIN: u16 = 2;
+
 pub fn draw(frame: &mut Frame, area: Rect, state: &State) {
+    let area = match area.width > 2 * MARGIN {
+        true => Rect { x: area.x + MARGIN, width: area.width - 2 * MARGIN, ..area },
+        false => area,
+    };
     let left_line = Line::from(left_spans(state));
     let usage = usage_spans(state);
     let left_w = left_line.width();
@@ -136,6 +141,28 @@ mod tests {
 
     fn text(state: &State) -> String {
         left_spans(state).iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    /// The bar as drawn into a one-row terminal `width` cells wide, one string per cell.
+    fn drawn(state: &State, width: u16) -> Vec<String> {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 1)).unwrap();
+        terminal.draw(|frame| draw(frame, frame.area(), state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..width).map(|x| buffer[(x, 0)].symbol().to_string()).collect()
+    }
+
+    /// **Two cells of margin at each end** (asked for 2026-12-05): flush against the frame, the
+    /// mode and the usage read as part of the border.
+    #[test]
+    fn the_bottom_bar_keeps_two_cells_at_each_end() {
+        let mut s = State::new();
+        s.agent = "Main Agent".into();
+        s.usage.total_tokens = Some(1234);
+        let cells = drawn(&s, 60);
+        let blank = |i: usize| cells[i].trim().is_empty();
+        assert!(blank(0) && blank(1) && !blank(2), "the mode starts at the third cell: {cells:?}");
+        assert!(blank(58) && blank(59) && !blank(57), "the usage ends two short: {cells:?}");
     }
 
     /// **Which project the next job or work lands in is said on screen.** It was decided by

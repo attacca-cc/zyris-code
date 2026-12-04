@@ -2455,7 +2455,7 @@ fn the_create_row_is_coloured_apart_from_the_list() {
 fn the_default_mode_is_not_just_grey() {
     let mut s = State::new();
     let y = 24 - 1;
-    assert_eq!(cell_fg(&mut s, 80, 24, 0, y), Some(zyris_code::theme::success()));
+    assert_eq!(cell_fg(&mut s, 80, 24, 2, y), Some(zyris_code::theme::success()));
 }
 
 /// The divider above the input carries the working directory and what git says about it.
