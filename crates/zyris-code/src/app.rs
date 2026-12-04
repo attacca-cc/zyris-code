@@ -120,6 +120,9 @@ pub enum Frame {
         usage: Option<crate::usage::Usage>,
         title: Option<String>,
     },
+    /// The goal and the artifacts for the sidebar, polled with the usage and tagged the same way.
+    /// Boxed: it is rare, and every key press pays for the widest variant.
+    Sidebar(Box<crate::sidebar::Fetched>),
     /// A project or thread list that finished loading — the first fill and every later
     /// refresh both arrive this way.
     ///
@@ -638,6 +641,8 @@ pub struct State {
     /// Session usage — credits, context, tokens. Polled off the draw loop (`Frame::Poll`) and
     /// shown on the bottom bar's right edge.
     pub usage: crate::usage::Usage,
+    /// The goal and artifacts the right-hand column shows (`sidebar.rs`).
+    pub sidebar: crate::sidebar::Sidebar,
     /// What to use as the terminal window title. Changes once the session gets a title.
     pub title: String,
     /// Where the breath is measured from.
@@ -855,6 +860,7 @@ impl Default for State {
             project_out: None,
             manager_out: None,
             usage: crate::usage::Usage::default(),
+            sidebar: crate::sidebar::Sidebar::default(),
             title: "Zyris Code".into(),
             breath_origin: Instant::now(),
             blink_origin: Instant::now(),
@@ -3189,6 +3195,7 @@ fn apply_frame(state: &mut State, frame: &Frame) {
         Frame::ShellClosed { id } => state.shells.retain(|s| s.id != *id),
         // The background polling result. No value means the server did not answer — pass
         // over it quietly.
+        Frame::Sidebar(fetched) => state.sidebar.take((**fetched).clone()),
         Frame::Poll { usage, title } => {
             if let Some(u) = usage {
                 if u != &state.usage {
@@ -4191,32 +4198,24 @@ fn clipboard_key(state: &mut State, action: &Action, tx: &mpsc::UnboundedSender<
 /// Only what `markdown::safe_url` passes is opened, checked here as well because every link on
 /// screen comes through this.
 fn open_url(url: &str) -> std::io::Result<()> {
-    use std::process::{Command, Stdio};
     let Some(url) = crate::markdown::safe_url(url) else {
         return Err(std::io::Error::other("not a web or mail link"));
     };
-    let mut command = if cfg!(target_os = "macos") {
-        let mut c = Command::new("open");
-        c.arg(url);
-        c
-    } else if cfg!(target_os = "windows") {
-        let mut c = Command::new("rundll32");
-        c.args(["url.dll,FileProtocolHandler", url]);
-        c
-    } else {
-        let mut c = Command::new("xdg-open");
-        c.arg(url);
-        c
-    };
-    let mut child =
-        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
-    std::thread::spawn(move || child.wait());
-    Ok(())
+    crate::artifact::open_with_os(url.as_ref())
 }
 
 /// Opens a link and says so when nothing would — for both loops, and both ways in (a click, and
 /// Ctrl+click).
 fn open_link(state: &mut State, url: &str) {
+    // shortcut: an artifact opens its web view; reading it in the app comes with p2p fetching.
+    let web;
+    let url = match url.strip_prefix(crate::widgets::ARTIFACT_LINK) {
+        Some(id) => {
+            web = crate::artifact::link_for(id);
+            web.as_str()
+        }
+        None => url,
+    };
     if let Err(e) = open_url(url) {
         tracing::warn!(error = %e, url, "could not open link");
         state.set_status(state.lang.link_not_opened());
@@ -5879,12 +5878,18 @@ async fn run_inner(
                 if let Some(id) = session.id().map(str::to_string) {
                     let api = Arc::clone(&api);
                     let tx = tx.clone();
+                    let goal_id = session.goal_id().map(str::to_string);
                     tokio::spawn(async move {
                         let usage = crate::conn::usage(&api, &id).await;
                         let title = crate::conn::session_title(&api, &id).await;
+                        let fetched = crate::conn::sidebar(&api, &id, goal_id.as_deref()).await;
+                        let _ = tx.send((
+                            Some(Origin::asked(id.clone())),
+                            Action::Frame(Frame::Poll { usage, title }),
+                        ));
                         let _ = tx.send((
                             Some(Origin::asked(id)),
-                            Action::Frame(Frame::Poll { usage, title }),
+                            Action::Frame(Frame::Sidebar(Box::new(fetched))),
                         ));
                     });
                 }
@@ -6506,6 +6511,7 @@ fn leave_session(state: &mut State) {
         state.give_back(&held);
     }
     state.plan = None;
+    state.sidebar = crate::sidebar::Sidebar::default();
     // **Whatever was loading was the thread being left.** Its history frame is tagged with that
     // thread and dropped as stale once the session moves, so nothing else would ever clear this,
     // and "Loading..." outranks everything else the activity line has to say.

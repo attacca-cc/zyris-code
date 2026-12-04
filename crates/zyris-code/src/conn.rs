@@ -104,7 +104,7 @@ pub const DEFAULT_AGENT: &str = "Main Agent";
 /// POST /api/zyris/v1/device/authorize {"scopes":[…,"nodes:write"], …}
 ///   → 422 … unknown variant `nodes:write`, expected one of `agents:read`, … `events:read`
 /// ```
-pub const REQUIRED_SCOPES: [&str; 10] = [
+pub const REQUIRED_SCOPES: [&str; 12] = [
     "agents:read",
     "projects:read",
     // Used by the project form. Re-added after checking the deployed build on 2026-08-03 — it was 200.
@@ -124,6 +124,12 @@ pub const REQUIRED_SCOPES: [&str; 10] = [
     // ```
     "jobs:read",
     "jobs:write",
+    // The sidebar's artifact list (`list_artifacts`) and fetching one (`request_file`). Both
+    // known to attacca since 2026-07; a login from before 2026-12-05 re-approves once for them.
+    "files:read",
+    // Publishing this node's p2p address, so attacca can dial it to hand an artifact over
+    // (`peer_challenge`, `peer_publish_signed`). Known to attacca since 2026-08-10.
+    "peers:write",
 ];
 
 /// This program's name. The credential directory branches on it.
@@ -914,6 +920,27 @@ pub async fn usage(api: &AttaccaApiClient, session_id: &str) -> Option<crate::us
         total_tokens: u.total_tokens,
         credits_used: u.credits_used,
     })
+}
+
+/// The sidebar's goal and artifacts. **An older attacca answers neither** — the call is not
+/// there — and that is "nothing to show", quietly, as for usage.
+pub async fn sidebar(
+    api: &AttaccaApiClient,
+    session_id: &str,
+    goal_id: Option<&str>,
+) -> crate::sidebar::Fetched {
+    let goal = match goal_id {
+        Some(id) => quietly(api.get_goal(id.to_string()))
+            .await
+            .map(|detail| crate::sidebar::GoalView::from_detail(&detail)),
+        None => None,
+    };
+    let artifacts = quietly(api.list_artifacts(zyris_attacca::ZArtifactFilter {
+        session_id: Some(session_id.to_string()),
+        ..Default::default()
+    }))
+    .await;
+    crate::sidebar::Fetched { goal, artifacts }
 }
 
 /// This session's title. `None` when not yet present ‒ it attaches after the first message.

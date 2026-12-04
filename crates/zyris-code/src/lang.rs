@@ -1815,6 +1815,17 @@ impl Lang {
             }
         }
     }
+    // ── Sidebar
+    pub fn sidebar_subagents(self) -> &'static str {
+        self.pick("서브 에이전트", "Subagents")
+    }
+    pub fn sidebar_goal(self) -> &'static str {
+        self.pick("목표", "Goal")
+    }
+    pub fn sidebar_artifacts(self) -> &'static str {
+        self.pick("아티팩트", "Artifacts")
+    }
+
     pub fn goal_no_session(self, goal_id: &str) -> String {
         match self {
             Lang::Ko => format!(

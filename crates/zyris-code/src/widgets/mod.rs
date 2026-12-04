@@ -35,6 +35,9 @@ mod panel;
 mod picker;
 /// Public for the same reason as `todos` — `lines` is the pure seam the plan panel is read through.
 pub mod plan;
+mod sidebar;
+/// The scheme of an artifact row's link in the sidebar.
+pub use sidebar::SCHEME as ARTIFACT_LINK;
 /// Public for the same reason as `activity` — `left_spans` is the pure seam tests read the
 /// bottom bar through.
 pub mod status;
@@ -58,7 +61,7 @@ use crate::selection;
 pub fn draw(frame: &mut Frame, state: &mut State) {
     let full = frame.area();
 
-    // The whole screen is the app's — with the sidebar gone there is no right column to carve out.
+    // The sidebar, when there is one, is carved out of the conversation's rows below.
     let area = full;
     // The input box grows with its content. It never exceeds half the screen.
     //
@@ -93,7 +96,18 @@ pub fn draw(frame: &mut Frame, state: &mut State) {
     // **Rebuilt every frame.** An overlay that closed must not leave a clickable cell behind, and
     // one that moved must not be clickable where it used to be.
     state.screen_links.clear();
-    transcript::draw(frame, chunks[0], state);
+    // **The sidebar takes its columns from the conversation, never from the input** — and only
+    // when there is something in it and room for both (`widgets::sidebar`).
+    let talk = if sidebar::shown(state, chunks[0].width) {
+        let [talk, side] =
+            Layout::horizontal([Constraint::Min(1), Constraint::Length(sidebar::WIDTH)])
+                .areas(chunks[0]);
+        sidebar::draw(frame, side, state);
+        talk
+    } else {
+        chunks[0]
+    };
+    transcript::draw(frame, talk, state);
     mark_transcript_links(frame, state);
     // A click on this row opens the plan, and `apply` is pure — so where it landed is written
     // down here.

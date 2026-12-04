@@ -3,8 +3,8 @@
 //! **Connection status is not here.** There's no reason to always show "connected fine" in a screen
 //! corner, so it was removed. What's happening right now is told by the `activity` line above the input.
 //!
-//! **Usage lives here, at the right edge.** The right sidebar is gone; the numbers that mattered in
-//! it — credits, context, tokens — moved down to the same line as the agent, where the eye already
+//! **Usage lives here, at the right edge.** The numbers that mattered in the old right sidebar —
+//! credits, context, tokens — moved down to the same line as the agent, where the eye already
 //! lands at the bottom of the screen. When they don't fit beside mode·agent, they are dropped: the
 //! status comes first.
 
