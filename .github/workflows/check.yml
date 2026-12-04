@@ -82,6 +82,24 @@ jobs:
           }
           Write-Host 'install.ps1 parses'
 
+      # **Parsing is not running.** 0.5.3's install.sh parsed, installed, and then exited 1 from its
+      # own exit trap, and every update reported that as "could not update". This installs the
+      # newest release with the installer under review, invoked the way an update invokes it, and
+      # checks both the exit code and what landed.
+      - name: Installer installs (unix)
+        if: runner.os != 'Windows'
+        run: |
+          sh install.sh --dir "$RUNNER_TEMP/zc" --no-modify-path
+          "$RUNNER_TEMP/zc/zyris-code" --version
+
+      - name: Installer installs (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Dir "$env:RUNNER_TEMP\zc" -NoModifyPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP\zc\zyris-code.exe" --version
+
       # **Parsing is not enough for the one function that has to work twice.** Replacing a binary
       # that is being run is the whole of self-update on Windows, and it broke the second time
       # round -- which no amount of reading the script tells you. This runs it against real
