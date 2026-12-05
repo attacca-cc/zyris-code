@@ -2,9 +2,8 @@
 //!
 //! ```text
 //! │   (conversation)                    │
-//! │ ● working… (2/5)           Esc stop │ what's happening now
-//! │   ● 1. read the failing test        │ the plan — only while unfolded (Ctrl+T, or a click above)
-//! ├─ ~/zyris-code · * main +2 ~1 ───────┤ where tools run, and what git says (`repo::spans`)
+//! ├─ ~/zyris-code · * main +2 ~1 ── Esc stop ┤ where tools run, what git says (`repo::spans`),
+//! │                                     │ and at its end a notice or `Esc stop` (`activity::note`)
 //! │ > input                             │ input box (grows with content)
 //! ├─────────────────────────────────────┤
 //! │ base·Main Agent  · 크레딧 5% · 컨텍스트 66% (132.8k/200k) · 총 토큰 11.4M │ bottom bar — usage on the right
@@ -78,19 +77,17 @@ pub fn draw(frame: &mut Frame, state: &mut State) {
     } else {
         state.input.height(area.width.saturating_sub(2)).min((area.height / 2).max(1)).max(1)
     };
-    // **The unfolded plan takes from the conversation, never from the input.** It sits directly
-    // under the line whose count it explains, and is capped at a third of the screen — a plan of
-    // twenty tasks must not push what is being read off the top.
-    let todo_h = todos::height(state, (area.height / 3).max(1));
-    // **The plan takes from the conversation too, and no more than half of it.** It is pages long
+    // **The plan takes from the conversation, and no more than half of it.** It is pages long
     // and the reply to it is typed, so it must never eat the input's rows — see `plan::height`.
-    let plan_h = plan::height(state, (area.height / 2).saturating_sub(todo_h));
+    //
+    // **No activity line and no todo list here** (user decision, 2026-12-05): the conversation
+    // and the sidebar take those rows, the todos live in the sidebar, and what the activity line
+    // said that must not be missed is at the end of the folder line (`activity::note`).
+    let plan_h = plan::height(state, area.height / 2);
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Min(1),              // conversation
-            Constraint::Length(1),           // what's happening now
-            Constraint::Length(todo_h),      // the todo list, when it is unfolded
             Constraint::Length(plan_h),      // a plan waiting to be approved
             Constraint::Length(input_h + 1), // divider + input box
             Constraint::Length(1),           // divider
@@ -108,38 +105,35 @@ pub fn draw(frame: &mut Frame, state: &mut State) {
             Layout::horizontal([Constraint::Min(1), Constraint::Length(sidebar::WIDTH)])
                 .areas(chunks[0]);
         sidebar::draw(frame, side, state);
+        state.sidebar_area = Some(side);
         (talk, Some(side))
     } else {
+        state.sidebar_area = None;
         (chunks[0], None)
     };
     transcript::draw(frame, talk, state);
     mark_transcript_links(frame, state);
-    // A click on this row opens the plan, and `apply` is pure — so where it landed is written
-    // down here.
-    state.activity_row = Some(chunks[1].y);
-    activity::draw(frame, chunks[1], state);
-    todos::draw(frame, chunks[2], state);
-    plan::draw(frame, chunks[3], state);
+    plan::draw(frame, chunks[1], state);
     state.ask_area = None;
     let placed = match &state.asking {
         Some((_, a)) => {
             // Moving a click to a row requires knowing this area.
-            state.ask_area = Some(chunks[4]);
-            ask::draw(frame, chunks[4], a, state.lang)
+            state.ask_area = Some(chunks[2]);
+            ask::draw(frame, chunks[2], a, state.lang)
         }
-        None => input::draw(frame, chunks[4], state),
+        None => input::draw(frame, chunks[2], state),
     };
-    state.pull_link = pull_link(state, chunks[4]);
+    state.pull_link = pull_link(state, chunks[2]);
     // **Something always gets the cursor.** A frame that asks for no position makes ratatui hide
     // it, and it stays hidden until some later frame asks — so a surface with no field of its own
     // (a question card being chosen from rather than typed into) used to leave the cursor nowhere
     // at all, and that is also where the input method wants to compose. The input and the card
     // hand their own place back; this is the one place that puts it on the screen.
     if !placed {
-        frame.set_cursor_position((area.x, chunks[4].y));
+        frame.set_cursor_position((area.x, chunks[2].y));
     }
-    input::rule(frame, chunks[5]);
-    status::draw(frame, chunks[6], state);
+    input::rule(frame, chunks[3]);
+    status::draw(frame, chunks[4], state);
 
     // The picker overlaps at the very top — while it is open, that is the current task.
     //
@@ -496,7 +490,7 @@ fn pull_link(state: &State, area: Rect) -> Option<crate::app::ScreenLink> {
     let pull = state.pull.as_ref().filter(|_| state.asking.is_none())?;
     let number = format!("#{}", pull.number);
     let spans = crate::repo::spans(
-        area.width,
+        input::strip_width(state, area.width),
         &state.cwd,
         state.home.as_deref(),
         state.repo.as_ref(),

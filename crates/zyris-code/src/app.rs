@@ -287,8 +287,6 @@ pub enum Action {
     /// (mobile SSH, tmux without mouse) — history must be reachable by keyboard alone.
     Page(i32),
     ToggleFold,
-    /// Unfold or fold the todo list under the activity line (Ctrl+T, or a click on that line).
-    ToggleTodos,
     /// Unfolds the plan waiting to be approved, or folds it again.
     TogglePlan,
     /// Where the mouse was pressed. Screen coordinates.
@@ -421,10 +419,6 @@ pub struct State {
     pub timeline: Timeline,
     /// This session's todo list, rebuilt from its todo tool calls (`todos.rs`).
     pub todos: crate::todos::Todos,
-    /// Whether the todo list is unfolded under the activity line. **Closed by default and only
-    /// the person opens it** — the same rule the reasoning chips follow. Ctrl+T, or a click on
-    /// the activity line.
-    pub todos_open: bool,
     /// Whether a subagent in this conversation is still working, worked out each frame
     /// (`widgets::draw`). Its dot blinks and its row breathes even after the turn that started it
     /// has ended, so the frames for that are owed while this is set.
@@ -602,9 +596,9 @@ pub struct State {
     pub plan: Option<crate::plan::Plan>,
     /// The area the question screen occupies. Used to map a click to a row.
     pub ask_area: Option<ratatui::layout::Rect>,
-    /// Which screen row the activity line was drawn on. Clicking it opens the todo list, and
-    /// `apply` is pure — so the drawing side writes it down here, the way `view_total` is.
-    pub activity_row: Option<u16>,
+    /// Where the sidebar was drawn, so a click on it is not taken for a click on the conversation
+    /// row beside it. `apply` is pure — the drawing side writes it down, the way `view_total` is.
+    pub sidebar_area: Option<ratatui::layout::Rect>,
     /// A message `apply` has decided goes out now. The I/O side takes it right after `apply` and
     /// sends it.
     ///
@@ -812,7 +806,6 @@ impl Default for State {
         Self {
             timeline: Timeline::new(),
             todos: crate::todos::Todos::new(),
-            todos_open: false,
             subagent_running: false,
             folds: Folds::new(),
             input: Input::new(),
@@ -867,7 +860,7 @@ impl Default for State {
             dismissed_question: None,
             plan: None,
             ask_area: None,
-            activity_row: None,
+            sidebar_area: None,
             outbox: None,
             plugin_commands: Vec::new(),
             picker: None,
@@ -1864,9 +1857,6 @@ pub fn on_key(state: &State, key: KeyEvent) -> Vec<Action> {
         // has job control to hand the terminal to.
         KeyCode::Char('z') if ctrl && cfg!(unix) => vec![Action::Suspend],
         KeyCode::Char('o') if ctrl => vec![Action::ToggleFold],
-        // **t for tasks.** Nothing else claims Ctrl+T here, and the terminal sends it through
-        // untouched — it is not one of the bytes a tty reserves.
-        KeyCode::Char('t') if ctrl => vec![Action::ToggleTodos],
         // **p for plan.** Nothing else claims Ctrl+P here — `Ctrl+P` is history-back only while
         // there is something to recall, and this arm sits after that one.
         KeyCode::Char('p') if ctrl && state.plan.is_some() => vec![Action::TogglePlan],
@@ -2511,7 +2501,6 @@ pub fn apply(state: &mut State, action: &Action) {
             state.images.push((marker, image.clone()));
             state.recall = None;
         }
-        Action::ToggleTodos => state.todos_open = !state.todos_open,
         Action::TogglePlan => {
             if let Some(plan) = &mut state.plan {
                 plan.open = !plan.open;
@@ -2634,12 +2623,14 @@ pub fn apply(state: &mut State, action: &Action) {
                 }
             }
             if drag.is_click() && !state.press_cannot_click && !covered(state) {
-                // **A click on the activity line opens or folds the todo list.** Only when there
-                // is one to show — on every other line that row is ordinary text, and taking the
-                // click would cost the ability to select it.
-                if !state.todos.is_empty() && state.activity_row == Some(drag.from.0 as u16) {
+                // **A click on the sidebar is not a click on the conversation** (reported
+                // 2026-12-05): the row beside it was folded by a click on the sidebar's blank
+                // space. Its links were answered above; the rest of it does nothing.
+                let (x, y) = (drag.from.1 as u16, drag.from.0 as u16);
+                if state.sidebar_area.is_some_and(|r| {
+                    (r.x..r.right()).contains(&x) && (r.y..r.bottom()).contains(&y)
+                }) {
                     state.drag = None;
-                    state.todos_open = !state.todos_open;
                     return;
                 }
                 // No movement means a click — if that row is a foldable node head (a topic,
@@ -10041,42 +10032,22 @@ mod tests {
         assert!(s.todos.is_empty(), "{:?}", s.todos.items());
     }
 
+    /// **A click on the sidebar's blank space does nothing to the conversation beside it**
+    /// (reported 2026-12-05): it folded the row at the same height.
     #[test]
-    fn ctrl_t_unfolds_the_plan_and_folds_it_again() {
-        let s = state();
-        assert_eq!(
-            on_key(&s, key(KeyCode::Char('t'), KeyModifiers::CONTROL)),
-            vec![Action::ToggleTodos]
-        );
-        let mut s = s;
-        assert!(!s.todos_open, "it starts folded");
-        apply(&mut s, &Action::ToggleTodos);
-        assert!(s.todos_open);
-        apply(&mut s, &Action::ToggleTodos);
-        assert!(!s.todos_open);
-    }
-
-    /// **Clicking the activity line opens the plan** — the count is right there, and reaching for
-    /// a key to see what it counts is a step too many.
-    #[test]
-    fn clicking_the_line_that_counts_the_plan_opens_it() {
+    fn a_click_on_the_sidebar_is_not_a_click_on_the_conversation() {
         let mut s = state();
-        apply(&mut s, &todo_added(1, "t1", "할 일"));
-        s.activity_row = Some(9);
-        apply(&mut s, &Action::Press(4, 9));
+        s.sidebar_area = Some(ratatui::layout::Rect { x: 80, y: 0, width: 33, height: 20 });
+        s.timeline.upsert(crate::event::Entry {
+            id: None,
+            seq: 1,
+            kind: crate::event::EntryKind::Agent("hello".into()),
+        });
+        let before = s.folds.clone();
+        apply(&mut s, &Action::Press(90, 3));
         apply(&mut s, &Action::Release);
-        assert!(s.todos_open, "a click on the activity line must open the plan");
-    }
-
-    /// **With no plan that line is ordinary text.** Taking the click there would cost the ability
-    /// to select it, and open nothing in return.
-    #[test]
-    fn clicking_that_line_with_no_plan_takes_nothing() {
-        let mut s = state();
-        s.activity_row = Some(9);
-        apply(&mut s, &Action::Press(4, 9));
-        apply(&mut s, &Action::Release);
-        assert!(!s.todos_open);
+        assert_eq!(s.folds, before, "a fold moved");
+        assert!(s.drag.is_none());
     }
 
     /// The position for resuming must not be lost.

@@ -1,17 +1,12 @@
-//! The one line right above the input — **what is happening right now.**
+//! **What is happening right now** — said at the end of the folder line (`note`); the line of
+//! its own it used to have is gone (user decision, 2026-12-05).
 //!
 //! This beats keeping a connection status pinned in a corner of the screen. What people want
 //! to know is not "am I connected" but "is it my turn, or do I wait". The connection is only
 //! mentioned when it drops — no reason to keep announcing what works.
 
-use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
-use ratatui::Frame;
 
 use crate::app::State;
-use crate::markdown::display_width;
 use crate::theme;
 
 /// How long each half of the blink lasts. **A duration, not a number of frames.**
@@ -40,6 +35,31 @@ pub fn parts_at(
     state: &State,
     now: std::time::Instant,
 ) -> (ratatui::style::Color, String, &'static str) {
+    if let Some(urgent) = transient(state, now) {
+        return urgent;
+    }
+    settled(state)
+}
+
+/// **What the folder line says at its right end** (user decision, 2026-12-05): the activity line
+/// is gone, and what it carried that a person must not miss — leaving, a notice or an error, the
+/// connection, a stop asked for — moves there, with `Esc 중단` while a turn runs and nothing
+/// when idle. "Working" and "waiting" themselves are not said: the conversation shows them.
+pub fn note(state: &State) -> Option<(ratatui::style::Color, String)> {
+    match transient(state, std::time::Instant::now()) {
+        Some((colour, text, "")) => Some((colour, text)),
+        // The key it names comes with it: what the next press does is part of the message.
+        Some((colour, text, hint)) => Some((colour, format!("{text}  {hint}"))),
+        None if state.running => Some((theme::subtle(), state.lang.esc_stops().to_string())),
+        None => None,
+    }
+}
+
+/// The moments that own the line while they last, or `None` for the ordinary ones.
+fn transient(
+    state: &State,
+    now: std::time::Instant,
+) -> Option<(ratatui::style::Color, String, &'static str)> {
     let lang = state.lang;
     // What you need to know now goes on top. The quit notice comes before anything else.
     if state.quit_pending() {
@@ -48,7 +68,7 @@ pub fn parts_at(
         // else.
         let unsent = state.queued.len() + usize::from(!state.input.text.trim().is_empty());
         let children = state.jobs.len() + state.shells.len();
-        return (theme::warning(), lang.quit_armed(children, unsent), "");
+        return Some((theme::warning(), lang.quit_armed(children, unsent), ""));
     }
     // Notices disappear on their own after a while — `State::status` makes that call.
     //
@@ -56,12 +76,12 @@ pub fn parts_at(
     // looked identical on the one line that exists to say what is going on. `set_error` marks
     // the ones that mean something is wrong.
     if let Some(s) = state.status_at(now) {
-        return match state.status_severity_at(now) {
+        return Some(match state.status_severity_at(now) {
             crate::app::Severity::Error => {
                 (theme::danger(), format!("{}{s}", lang.error_prefix()), "")
             }
             crate::app::Severity::Notice => (theme::notice(), s.to_string(), ""),
-        };
+        });
     }
     // **Waiting is not failing.** Before the first enrolment is approved there is nothing wrong
     // yet — the code is on screen and a person is walking to a browser.
@@ -70,7 +90,7 @@ pub fn parts_at(
             Some(why) => lang.connecting_after(why),
             None => lang.connecting().to_string(),
         };
-        return (theme::notice(), text, "");
+        return Some((theme::notice(), text, ""));
     }
     // **More specific than "working…".** A command gives its result once, when done, so unless
     // we say here what is running, people wait it out blind — and a command is no longer cut at a
@@ -81,16 +101,22 @@ pub fn parts_at(
     // **Fetching a thread's history is something happening**, and on a long one it takes a
     // while. Unsaid, the window looks stuck on the thread the person just left.
     if state.loading_history {
-        return (theme::notice(), lang.loading().to_string(), "");
+        return Some((theme::notice(), lang.loading().to_string(), ""));
     }
     // **A question waiting is what the turn is waiting on**, and Esc belongs to its card — so
     // "Esc stops" beside it offered a key that would not do what it said.
     if state.asking.is_some() {
-        return (theme::warning(), lang.waiting_answer().to_string(), lang.waiting_answer_hint());
+        return Some((theme::warning(), lang.waiting_answer().to_string(), lang.waiting_answer_hint()));
     }
     if state.running && state.stopping {
-        return (theme::warning(), lang.stopping().to_string(), lang.ctrl_c_quits());
+        return Some((theme::warning(), lang.stopping().to_string(), lang.ctrl_c_quits()));
     }
+    None
+}
+
+/// The ordinary moments: working, the thought being written, idle.
+fn settled(state: &State) -> (ratatui::style::Color, String, &'static str) {
+    let lang = state.lang;
     // **How far along the plan is rides on the end of whichever line describes the moment.**
     // Not on the transient ones above — a notice or an error owns the line while it is up, and a
     // count beside "could not send" says nothing about it.
@@ -152,39 +178,6 @@ fn plan_count(state: &State) -> String {
         return String::new();
     }
     state.lang.todo_count(done, total)
-}
-
-pub fn draw(frame: &mut Frame, area: Rect, state: &State) {
-    let (colour, label, hint) = parts(state);
-    // **One row, cut with a mark.** A line break in an error is drawn as nothing and fused the
-    // words either side, and a long one ran off the edge in silence. A long error is also said in
-    // the conversation (`State::set_error`), where it wraps and stays.
-    let label = crate::markdown::truncate_to(
-        &crate::tool_view::one_line(&label),
-        (area.width as usize).saturating_sub(2),
-    );
-
-    // The dot blinks only while working. A still dot does not say "it is running".
-    let lit = !state.running || blink_on(state.blink_ms());
-    let dot = Style::default().fg(if lit { colour } else { theme::border_light() });
-
-    // **The dot goes at the far left.** It does not align with the conversation's margin —
-    // this line is not the conversation but the screen's own status, and at the left edge the eye always finds it in the same place.
-    let mut spans = vec![
-        Span::styled("● ", dot),
-        Span::styled(label.clone(), Style::default().fg(colour).add_modifier(Modifier::BOLD)),
-    ];
-
-    // The hint goes at the right edge. If narrow, drop it entirely — the status comes first.
-    let used = 2 + display_width(&label);
-    let room = area.width as usize;
-    if !hint.is_empty() && used + display_width(hint) + 2 <= room {
-        let gap = room - used - display_width(hint);
-        spans.push(Span::styled(" ".repeat(gap), Style::default().fg(theme::text())));
-        spans.push(Span::styled(hint, Style::default().fg(theme::subtle())));
-    }
-
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 #[cfg(test)]

@@ -1852,6 +1852,9 @@ impl Lang {
     pub fn sidebar_subagents(self) -> &'static str {
         self.pick("서브 에이전트", "Subagents")
     }
+    pub fn sidebar_todos(self) -> &'static str {
+        self.pick("할 일", "Todos")
+    }
     pub fn sidebar_goal(self) -> &'static str {
         self.pick("목표", "Goal")
     }

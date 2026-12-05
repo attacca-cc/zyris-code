@@ -23,6 +23,8 @@ pub const WIDTH: u16 = 33;
 pub const MIN_SCREEN: u16 = 100;
 /// The most lines the goal's own words take.
 const GOAL_LINES: usize = 3;
+/// The most rows the todo list takes; past it the rest are counted (`todos::lines`).
+const TODO_LINES: usize = 10;
 
 /// The scheme an artifact row's link uses. `app::open_link` reads it back.
 pub const SCHEME: &str = "artifact:";
@@ -36,7 +38,8 @@ pub fn shown(state: &mut State, width: u16) -> bool {
 
 fn sections(state: &mut State) -> (Vec<Section>, Vec<Subagent>) {
     let subagents = crate::sidebar::subagents(state.timeline.items());
-    (state.sidebar.sections(&subagents), subagents)
+    let todos = !state.todos.is_empty();
+    (state.sidebar.sections(&subagents, todos), subagents)
 }
 
 pub fn draw(frame: &mut Frame, area: Rect, state: &mut State) {
@@ -84,7 +87,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut State) {
                         Span::styled(name, Style::default().fg(theme::text())),
                     ]));
                 }
-                lang.sidebar_subagents()
+                lang.sidebar_subagents().to_string()
             }
             Section::Goal => {
                 let goal = state.sidebar.goal.clone().unwrap_or_else(|| crate::sidebar::GoalView {
@@ -120,7 +123,17 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut State) {
                         ),
                     ]));
                 }
-                lang.sidebar_goal()
+                lang.sidebar_goal().to_string()
+            }
+            Section::Todos => {
+                lines.extend(crate::widgets::todos::lines(
+                    state.todos.items(),
+                    lang,
+                    width,
+                    TODO_LINES,
+                ));
+                let (done, total) = state.todos.counts();
+                format!("{} {done}/{total}", lang.sidebar_todos())
             }
             Section::Artifacts => {
                 for a in &state.sidebar.artifacts {
@@ -133,7 +146,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut State) {
                         Style::default().fg(theme::accent()).add_modifier(Modifier::UNDERLINED),
                     )));
                 }
-                lang.sidebar_artifacts()
+                lang.sidebar_artifacts().to_string()
             }
         };
         let h = (lines.len() as u16 + 2).min(room);
@@ -241,6 +254,21 @@ mod tests {
         let x = rows[y as usize].rfind("reading").map(|b| rows[y as usize][..b].chars().count());
         assert!(x.unwrap() as u16 > 120 - WIDTH, "{rows:#?}");
         assert_eq!(s.link_at(x.unwrap() as u16, y).as_deref(), Some("subagent:c1"));
+    }
+
+    /// **The todos are a section of the sidebar**, named with how far along they are.
+    #[test]
+    fn the_todos_are_a_sidebar_section() {
+        let mut s = with_subagent_and_artifact();
+        use crate::todos::{Change, Status, Todo};
+        let todo = |id: &str, title: &str, status| Todo { id: id.into(), title: title.into(), status };
+        s.todos.note(
+            1,
+            Change::All(vec![todo("1", "read the test", Status::Done), todo("2", "fix it", Status::Doing)]),
+        );
+        let rows = screen(&mut s, 120);
+        assert!(rows.iter().any(|r| r.contains("┌─ Todos 1/2 ─")), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("│ ● 2. fix it")), "{rows:#?}");
     }
 
     /// The conversation stops a blank cell short of the border.

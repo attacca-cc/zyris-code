@@ -1,4 +1,4 @@
-//! The session's plan, unfolded under the activity line.
+//! The session's plan, as the sidebar lists it (`widgets::sidebar`).
 //!
 //! **Titles only** — a todo has no separate description, and this list is here to be skimmed at a
 //! glance while something else is on screen. What each task is *doing* is said by the colour of
@@ -8,32 +8,16 @@
 //! Layout is pure (`lines`) and this widget only draws it, so the height the layout reserves and
 //! the rows that go into it come from **one** count.
 
-use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
-use ratatui::Frame;
 
-use crate::app::State;
 use crate::lang::Lang;
 use crate::markdown::truncate_to;
 use crate::theme;
 use crate::todos::{Status, Todo};
 
-/// The left margin, so the tasks sit under the activity line's text rather than under its dot.
-const PAD: &str = "  ";
-
-/// How many rows the list wants, given how many it may have. `0` when it is folded or empty.
-///
-/// **The conversation keeps the rest.** A long plan must not push what is being read off the top,
-/// so the list never takes more than `avail`, and what does not fit is counted on the last row.
-pub fn height(state: &State, avail: u16) -> u16 {
-    if !state.todos_open {
-        return 0;
-    }
-    let count = state.todos.items().len() as u16;
-    count.min(avail)
-}
+/// The left margin. None: the sidebar's box is the margin.
+const PAD: &str = "";
 
 /// The rows themselves. Pure — tests read the list through this.
 ///
@@ -119,14 +103,6 @@ fn row(todo: &Todo, number: usize, width: usize) -> Line<'static> {
     ])
 }
 
-pub fn draw(frame: &mut Frame, area: Rect, state: &State) {
-    if area.height == 0 {
-        return;
-    }
-    let rows = lines(state.todos.items(), state.lang, area.width as usize, area.height as usize);
-    frame.render_widget(Paragraph::new(rows), area);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,8 +119,8 @@ mod tests {
     fn every_task_is_numbered_and_says_only_its_title() {
         let items = [todo("첫 번째", Status::Done), todo("두 번째", Status::Doing)];
         let out = lines(&items, Lang::Ko, 40, 5);
-        assert_eq!(plain(&out[0]), "  ✓ 1. 첫 번째");
-        assert_eq!(plain(&out[1]), "  ● 2. 두 번째");
+        assert_eq!(plain(&out[0]), "✓ 1. 첫 번째");
+        assert_eq!(plain(&out[1]), "● 2. 두 번째");
     }
 
     /// **A task changing status must not move anything.** The mark is one column in every state
@@ -153,18 +129,18 @@ mod tests {
     #[test]
     fn finishing_a_task_moves_its_title_not_at_all() {
         let before = plain(&row(&todo("빌드", Status::Pending), 1, 40));
-        let mut marks = vec![before.chars().nth(2)];
+        let mut marks = vec![before.chars().next()];
         for status in [Status::Doing, Status::Done] {
             let now = plain(&row(&todo("빌드", status), 1, 40));
             assert_eq!(
-                now.chars().skip(3).collect::<String>(),
-                before.chars().skip(3).collect::<String>()
+                now.chars().skip(1).collect::<String>(),
+                before.chars().skip(1).collect::<String>()
             );
             assert_eq!(
                 crate::markdown::display_width(&now),
                 crate::markdown::display_width(&before)
             );
-            marks.push(now.chars().nth(2));
+            marks.push(now.chars().next());
         }
         marks.dedup();
         assert_eq!(marks.len(), 3, "{marks:?}");
@@ -223,7 +199,7 @@ mod tests {
             (1..=10).map(|i| todo(&format!("할 일 {i}"), Status::Pending)).collect();
         let out = lines(&items, Lang::Ko, 40, 4);
         assert_eq!(out.len(), 4, "it must not exceed the rows it was given");
-        assert_eq!(plain(&out[3]), "  ↓ 7개 더");
+        assert_eq!(plain(&out[3]), "↓ 7개 더");
         assert!(plain(&out[2]).contains("할 일 3"), "{:?}", plain(&out[2]));
     }
 
@@ -240,9 +216,9 @@ mod tests {
             todo("셋째", Status::Pending),
         ];
         let fits = lines(&items, Lang::Ko, 40, 3);
-        assert_eq!(plain(&fits[0]), "  ✓ 1. 첫째");
-        assert_eq!(plain(&fits[1]), "  ● 2. 둘째");
-        assert_eq!(plain(&fits[2]), "  ○ 3. 셋째");
+        assert_eq!(plain(&fits[0]), "✓ 1. 첫째");
+        assert_eq!(plain(&fits[1]), "● 2. 둘째");
+        assert_eq!(plain(&fits[2]), "○ 3. 셋째");
 
         // Overflow: the done one goes below the not-done ones, which keep their relative order.
         let many = [
@@ -256,7 +232,7 @@ mod tests {
         assert_eq!(out.len(), 3);
         assert!(plain(&out[0]).contains("진행 중"), "{:?}", plain(&out[0]));
         assert!(plain(&out[1]).contains("대기 중"), "{:?}", plain(&out[1]));
-        assert_eq!(plain(&out[2]), "  ↓ 3개 더", "{:?}", plain(&out[2]));
+        assert_eq!(plain(&out[2]), "↓ 3개 더", "{:?}", plain(&out[2]));
         // The finished task is hidden (counted in "더"), not shown ahead of active work.
         assert!(!out.iter().any(|l| plain(l).contains("완료된 일")));
     }
@@ -279,7 +255,7 @@ mod tests {
         // One doing task, then the earliest-finished of the done ones, then the overflow count.
         assert!(texts[0].contains("하나"), "{:?}", texts);
         assert!(texts[1].contains("둘"), "{:?}", texts);
-        assert_eq!(texts[2], "  ↓ 2개 더", "{:?}", texts);
+        assert_eq!(texts[2], "↓ 2개 더", "{:?}", texts);
     }
 
     #[test]
@@ -303,7 +279,7 @@ mod tests {
     #[test]
     fn a_title_with_newlines_stays_on_one_row() {
         let items = [todo("첫 줄\n둘째 줄", Status::Pending)];
-        assert_eq!(plain(&lines(&items, Lang::Ko, 40, 3)[0]), "  ○ 1. 첫 줄 둘째 줄");
+        assert_eq!(plain(&lines(&items, Lang::Ko, 40, 3)[0]), "○ 1. 첫 줄 둘째 줄");
     }
 
     #[test]

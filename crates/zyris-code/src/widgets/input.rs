@@ -33,6 +33,21 @@ pub fn rule(frame: &mut Frame, area: Rect) {
     frame.render_widget(Paragraph::new(line), area);
 }
 
+/// What the folder line ends with (`activity::note`), cut to at most half the row.
+fn note(state: &State, width: u16) -> Option<(ratatui::style::Color, String)> {
+    let (colour, text) = crate::widgets::activity::note(state)?;
+    let text = crate::markdown::truncate_to(&crate::tool_view::one_line(&text), width as usize / 2);
+    (!text.is_empty()).then_some((colour, text))
+}
+
+/// How wide the folder line's own part is: the row, less the note at its end and a blank.
+pub fn strip_width(state: &State, width: u16) -> u16 {
+    match note(state, width) {
+        Some((_, text)) => width.saturating_sub(crate::markdown::display_width(&text) as u16 + 1),
+        None => width,
+    }
+}
+
 pub fn draw(frame: &mut Frame, area: Rect, state: &State) -> bool {
     // **A terminal can report no size at all**, and everything below assumes there is a row to put
     // the cursor on: `area.height - 1` then goes negative and takes the whole app with it. Measured
@@ -52,13 +67,17 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &State) -> bool {
     // **The strip belongs to the ordinary input state only.** This row is shared with `ask`,
     // which paints it `ACCENT` to say "this is a question", and with `approve`, which draws no
     // rule at all. Putting standing context into either would blunt a signal doing real work.
-    let mut lines = vec![Line::from(crate::repo::spans(
-        area.width,
+    let mut strip = crate::repo::spans(
+        strip_width(state, area.width),
         &state.cwd,
         state.home.as_deref(),
         state.repo.as_ref(),
         state.pull.as_ref(),
-    ))];
+    );
+    if let Some((colour, text)) = note(state, area.width) {
+        strip.push(Span::styled(format!(" {text}"), Style::default().fg(colour)));
+    }
+    let mut lines = vec![Line::from(strip)];
     for (i, text) in wrapped[start..].iter().take(rows).enumerate() {
         // The prompt is only on the first line. Continuation lines start at the same column so the text stays tidy.
         let head = if start + i == 0 { "> " } else { "  " };

@@ -70,6 +70,8 @@ pub struct Sidebar {
 pub enum Section {
     Subagents,
     Goal,
+    /// The session's todo list (user decision, 2026-12-05: moved here from under the conversation).
+    Todos,
     Artifacts,
 }
 
@@ -92,13 +94,16 @@ impl Sidebar {
     }
 
     /// The sections with something in them, in the order they are drawn.
-    pub fn sections(&self, subagents: &[Subagent]) -> Vec<Section> {
+    pub fn sections(&self, subagents: &[Subagent], todos: bool) -> Vec<Section> {
         let mut out = Vec::new();
         if !subagents.is_empty() {
             out.push(Section::Subagents);
         }
         if self.goal.as_ref().is_some_and(|g| !g.is_empty()) {
             out.push(Section::Goal);
+        }
+        if todos {
+            out.push(Section::Todos);
         }
         if !self.artifacts.is_empty() {
             out.push(Section::Artifacts);
@@ -155,7 +160,10 @@ mod tests {
             goal: Some(GoalView { goal: Some("ship".into()), milestones: vec![] }),
             artifacts: vec![artifact("a")],
         };
-        assert_eq!(s.sections(&running()), [Section::Subagents, Section::Goal, Section::Artifacts]);
+        assert_eq!(
+            s.sections(&running(), true),
+            [Section::Subagents, Section::Goal, Section::Todos, Section::Artifacts]
+        );
     }
 
     #[test]
@@ -164,12 +172,12 @@ mod tests {
             goal: Some(GoalView { goal: None, milestones: vec![] }),
             artifacts: vec![artifact("a")],
         };
-        assert_eq!(s.sections(&[]), [Section::Artifacts]);
+        assert_eq!(s.sections(&[], false), [Section::Artifacts]);
     }
 
     #[test]
     fn nothing_means_no_sidebar() {
-        assert!(Sidebar::default().sections(&[]).is_empty());
+        assert!(Sidebar::default().sections(&[], false).is_empty());
     }
 
     /// attacca updates a subagent's event in place, so the timeline holds one row per subagent
