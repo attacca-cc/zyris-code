@@ -175,11 +175,9 @@ pub fn draw(frame: &mut Frame, state: &mut State) {
         state.screen_links.extend(links);
     }
 
-    // **By default no background is painted** — the terminal uses its own. If the app painted, only the area
-    // outside the grid (window padding, leftover pixels) would differ in color, making a band at the edges. See `theme::page_bg`.
-    //
-    // For someone who turned it back on, it is laid over all remaining cells. Every cell must have a background
-    // so the ratatui diff clears trailing cells when full-width characters narrow.
+    // **The theme's background is laid over every cell left unpainted** (`theme::page_bg`), unless
+    // it was turned off. Every cell having one is also what makes the ratatui diff clear the cell
+    // behind a wide character that narrowed.
     if let Some(bg) = crate::theme::page_bg() {
         for cell in frame.buffer_mut().content.iter_mut() {
             if cell.bg == ratatui::style::Color::Reset {

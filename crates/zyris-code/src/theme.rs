@@ -168,8 +168,9 @@ impl Palette {
     }
 
     pub fn sidebar_bg(self) -> Color {
-        // A neutral lift just off the ground: not the person's brown, not the selection's blue.
-        self.pick((0x1a, 0x18, 0x16), (0xf0, 0xed, 0xe8))
+        // A neutral lift off the ground (`bg`), which is painted now: not the person's brown, not
+        // the selection's blue, and far enough from the ground to read as a column of its own.
+        self.pick((0x21, 0x1e, 0x1b), (0xec, 0xe8, 0xe1))
     }
 
     pub fn selection_bg(self) -> Color {
@@ -292,12 +293,19 @@ impl Palette {
 // Surfaces
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// `--zyris-bg` of the Zyris web palette. **Not painted by default** — see `page_bg`.
+/// `--zyris-bg` of the Zyris web palette, painted behind the whole screen — see `page_bg`.
 pub fn bg() -> Color {
     selected().bg()
 }
 
-/// The background laid over the whole screen. **Default is none — the terminal uses its own.**
+/// The background laid over the whole screen: **the theme's own, by default** (user decision,
+/// 2026-12-06). A terminal's background could sit as close to the sidebar's as Alacritty's does,
+/// leaving the column with nothing to set it apart, and only a ground the app paints itself keeps
+/// the dark and light themes what they say. The window's padding, which no app can paint, keeps
+/// the terminal's colour; that band at the edges is the price, and `ZYRIS_CODE_BG=off` is the way
+/// back to the terminal's background.
+///
+/// What follows is the history of the old default, kept for why it was off.
 ///
 /// It used to lay `bg()` over every leftover cell. There was a reason: the ratatui diff doesn't
 /// send a wide character's right cell to the terminal (trusting the terminal to paint both cells),
@@ -309,9 +317,8 @@ pub fn bg() -> Color {
 /// has padding. Those spots stay terminal background, so the moment the app paints its own, **a
 /// differently coloured band appears at the edges.**
 ///
-/// Ghosting is cleared by redrawing — `Ctrl+L` and `app::heal_interval` do it. On terminals where
-/// that is not enough, turn it on with **`ZYRIS_CODE_BG`**: `zyris` gives the theme's own
-/// background, `#rrggbb` gives that colour.
+/// **`ZYRIS_CODE_BG`**: unset or `zyris` gives the theme's own background, `#rrggbb` that colour,
+/// `off` the terminal's.
 pub fn page_bg() -> Option<Color> {
     // **Read every time, not once.** The theme can change under `/config`, and a background
     // decided at startup would then be the other theme's.
@@ -321,7 +328,9 @@ pub fn page_bg() -> Option<Color> {
 /// Turns `$ZYRIS_CODE_BG` into a colour. **Pure** — the decision lives here so tests don't shake
 /// the environment.
 pub fn page_bg_from(given: Option<&str>) -> Option<Color> {
-    let given = given.map(str::trim).filter(|v| !v.is_empty())?;
+    let Some(given) = given.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Some(bg());
+    };
     match given.to_ascii_lowercase().as_str() {
         // The off side must be expressible too — it is the way back when it was left on.
         "none" | "off" | "0" | "terminal" => None,
