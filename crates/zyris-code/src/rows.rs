@@ -1449,6 +1449,20 @@ fn wrapped(
     }
 }
 
+/// Whether a field holds markdown to be rendered: named for it (`submit_plan`'s `markdown`,
+/// `docs_append`'s `entry`), or the `content` of a write to a markdown file (`docs_write`).
+/// Not every `content`: code would lose its `#` lines and `*`s to the renderer.
+fn is_markdown(key: &str, map: &serde_json::Map<String, serde_json::Value>) -> bool {
+    match key {
+        "markdown" | "entry" => true,
+        "content" => map.get("path").and_then(|p| p.as_str()).is_some_and(|p| {
+            let p = p.to_ascii_lowercase();
+            p.ends_with(".md") || p.ends_with(".markdown")
+        }),
+        _ => false,
+    }
+}
+
 fn value_rows(
     v: &serde_json::Value,
     indent: usize,
@@ -1475,6 +1489,18 @@ fn value_rows(
                     Span::styled(k.clone(), key_style),
                     Span::raw(" ".repeat(kw.max(key_w) - kw + 2)),
                 ];
+                // **A markdown body reads as markdown** (user report, 2026-12-05: a
+                // `docs_append` entry came out as raw `##` and `**`), under its key.
+                if let Some(src) = val.as_str().filter(|_| is_markdown(k, map)) {
+                    out.push(vec![lead(), Span::styled(k.clone(), key_style)]);
+                    let inner = room.saturating_sub(indent + 2).max(1) as u16;
+                    for line in markdown::render(src, inner) {
+                        let mut row = vec![Span::raw(" ".repeat(indent + 2))];
+                        row.extend(line.spans);
+                        out.push(row);
+                    }
+                    continue;
+                }
                 match scalar(val, base) {
                     // Beside the key while that leaves a sensible column for it.
                     Some((text, style)) if col + 12 <= room => {
@@ -2927,6 +2953,29 @@ mod tests {
             Row::Head(_) => format!("# {text}"),
             Row::Text(_) => text,
         }
+    }
+
+    /// **A markdown body is rendered, not shown raw** (user report, 2026-12-05): a journal entry's
+    /// `##` and `**` are a heading and bold under the key; a code file's `content` stays as it is.
+    #[test]
+    fn a_markdown_body_in_the_arguments_is_rendered() {
+        use crate::tool_view::{Detail, ToolState};
+        let lines = |args: &str| {
+            let d = Detail::Json { args: args.into(), result: String::new() };
+            detail_lines(&d, 60, ToolState::Ok, crate::lang::Lang::Ko)
+                .iter()
+                .map(row_text)
+                .collect::<Vec<_>>()
+        };
+        let plain = lines(
+            r###"{"path": "docs/journal/2026-12-05.md", "entry": "## 14:05 — fixed it\n\n**Why** it broke"}"###,
+        );
+        assert!(plain.iter().any(|l| l.trim() == "entry"), "{plain:?}");
+        assert!(!plain.iter().any(|l| l.contains("**") || l.contains("## ")), "{plain:?}");
+        assert!(plain.iter().any(|l| l.contains("Why it broke")), "{plain:?}");
+
+        let code = lines(r###"{"path": "src/main.py", "content": "# a comment\nx = 1"}"###);
+        assert!(code.iter().any(|l| l.contains("# a comment")), "{code:?}");
     }
 
     /// **Arguments and results are fields, not raw JSON** (user decision, 2026-12-05): a bold key
