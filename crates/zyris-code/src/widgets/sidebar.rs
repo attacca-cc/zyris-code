@@ -227,6 +227,15 @@ mod tests {
         assert_eq!(row[border - 1], ' ');
     }
 
+    /// A drag across a row takes the conversation's text and none of the sidebar's.
+    #[test]
+    fn a_drag_does_not_reach_into_the_sidebar() {
+        let mut s = with_subagent_and_artifact();
+        let drawn = screen(&mut s, 120);
+        assert!(drawn.iter().any(|r| r.contains("Subagents")), "{drawn:#?}");
+        assert!(s.screen.iter().all(|r| !r.contains("Subagents")), "{:#?}", s.screen);
+    }
+
     #[test]
     fn a_narrow_terminal_has_no_sidebar() {
         let mut s = with_subagent_and_artifact();

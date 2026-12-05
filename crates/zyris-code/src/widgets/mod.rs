@@ -98,14 +98,14 @@ pub fn draw(frame: &mut Frame, state: &mut State) {
     state.screen_links.clear();
     // **The sidebar takes its columns from the conversation, never from the input** — and only
     // when there is something in it and room for both (`widgets::sidebar`).
-    let talk = if sidebar::shown(state, chunks[0].width) {
+    let (talk, side) = if sidebar::shown(state, chunks[0].width) {
         let [talk, side] =
             Layout::horizontal([Constraint::Min(1), Constraint::Length(sidebar::WIDTH)])
                 .areas(chunks[0]);
         sidebar::draw(frame, side, state);
-        talk
+        (talk, Some(side))
     } else {
-        chunks[0]
+        (chunks[0], None)
     };
     transcript::draw(frame, talk, state);
     mark_transcript_links(frame, state);
@@ -253,7 +253,7 @@ pub fn draw(frame: &mut Frame, state: &mut State) {
     // text starts is a question about the row, and the answer decides which cells get colour.
     // Backgrounds do not reach this — `screen_rows` reads symbols — so nothing here sees the
     // colour that is about to be laid over it.
-    state.screen = screen_rows(frame.buffer_mut());
+    state.screen = screen_rows(frame.buffer_mut(), side);
 
     // **While the button is down, the anchor follows its line and the far end stays under the
     // pointer.** Which line is at the top is only settled by drawing, so this is where the anchor
@@ -306,6 +306,7 @@ pub fn draw(frame: &mut Frame, state: &mut State) {
         let reverse = state.caps.colours.reduced();
         for (y, from, to) in selection::row_spans(&drag, area.width, band, moved) {
             let from = from.max(selection::start_of(&body, y as usize) as u16);
+            let to = to.min(sidebar_edge(side, y));
             for x in from..to {
                 let idx = y as usize * width + x as usize;
                 if let Some(cell) = cells.get_mut(idx) {
@@ -469,11 +470,21 @@ fn mark_transcript_links(frame: &mut Frame, state: &State) {
 
 /// The visible text of the frame, one row per screen line. Mouse selection reads from this —
 /// dragging anywhere extracts what the cursor covers.
-fn screen_rows(buffer: &ratatui::buffer::Buffer) -> Vec<String> {
+/// Where a drag stops on row `y`: the sidebar's first column on its rows, past the screen elsewhere.
+/// **A selection is the conversation's text** ‒ the sidebar is neither washed nor copied with it.
+fn sidebar_edge(side: Option<Rect>, y: u16) -> u16 {
+    match side {
+        Some(r) if (r.y..r.bottom()).contains(&y) => r.x,
+        _ => u16::MAX,
+    }
+}
+
+fn screen_rows(buffer: &ratatui::buffer::Buffer, side: Option<Rect>) -> Vec<String> {
     let width = buffer.area.width as usize;
     let mut rows = vec![String::new(); buffer.area.height as usize];
     for (y, row) in rows.iter_mut().enumerate() {
-        let cells = &buffer.content[y * width..(y + 1) * width];
+        let end = width.min(sidebar_edge(side, y as u16) as usize);
+        let cells = &buffer.content[y * width..y * width + end];
         let mut i = 0;
         while i < cells.len() {
             let sym = cells[i].symbol();
