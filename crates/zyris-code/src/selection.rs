@@ -62,7 +62,8 @@ pub fn extract(rows: &[String], body: &[u16], drag: &Drag) -> String {
         true => at.min(text_end(&rows[row])),
         false => at,
     };
-    let furniture = |row: usize| is_code_fence(&rows[row]) || (boxed(body, row) && all_wall(&rows[row]));
+    let furniture =
+        |row: usize| is_code_fence(&rows[row]) || (boxed(body, row) && all_wall(&rows[row]));
 
     if r0 == r1 {
         if furniture(r0) {

@@ -376,7 +376,11 @@ fn render_with(src: &str, width: u16, spaced: bool) -> Rendered {
                     buf.push(Piece {
                         span: Span::styled(
                             t.to_string(),
-                            if doc.is_some() { style.add_modifier(Modifier::UNDERLINED) } else { style },
+                            if doc.is_some() {
+                                style.add_modifier(Modifier::UNDERLINED)
+                            } else {
+                                style
+                            },
                         ),
                         url: cur_link.clone().or_else(|| doc.map(|p| format!("{DOC_SCHEME}{p}"))),
                     });
@@ -1601,8 +1605,13 @@ mod tests {
         let doc = "doc:docs/journal/2026-12-05.md";
         assert_eq!(links("log in `docs/journal/2026-12-05.md`."), vec![doc]);
         assert_eq!(links("[log](docs/journal/2026-12-05.md)"), vec![doc]);
-        assert_eq!(links("[`./docs/journal/2026-12-05.md`](./docs/journal/2026-12-05.md)"), vec![doc]);
-        for not in ["`src/main.rs`", "`docs/`", "`docs/a b.md`", "`docs/../x.md`", "[x](javascript:1)"] {
+        assert_eq!(
+            links("[`./docs/journal/2026-12-05.md`](./docs/journal/2026-12-05.md)"),
+            vec![doc]
+        );
+        for not in
+            ["`src/main.rs`", "`docs/`", "`docs/a b.md`", "`docs/../x.md`", "[x](javascript:1)"]
+        {
             assert!(links(not).is_empty(), "{not}");
         }
     }

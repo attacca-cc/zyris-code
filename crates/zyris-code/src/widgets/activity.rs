@@ -5,7 +5,6 @@
 //! to know is not "am I connected" but "is it my turn, or do I wait". The connection is only
 //! mentioned when it drops — no reason to keep announcing what works.
 
-
 use crate::app::State;
 use crate::theme;
 
@@ -106,7 +105,11 @@ fn transient(
     // **A question waiting is what the turn is waiting on**, and Esc belongs to its card — so
     // "Esc stops" beside it offered a key that would not do what it said.
     if state.asking.is_some() {
-        return Some((theme::warning(), lang.waiting_answer().to_string(), lang.waiting_answer_hint()));
+        return Some((
+            theme::warning(),
+            lang.waiting_answer().to_string(),
+            lang.waiting_answer_hint(),
+        ));
     }
     if state.running && state.stopping {
         return Some((theme::warning(), lang.stopping().to_string(), lang.ctrl_c_quits()));

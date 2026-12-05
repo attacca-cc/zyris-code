@@ -150,7 +150,9 @@ pub fn transcript_markdown(events: &[ZSessionEvent]) -> String {
             }
             EntryKind::Agent(text) => Some(text),
             EntryKind::Report { summary, .. } => Some(summary),
-            EntryKind::Error(message) => Some(format!("**{}** {message}", lang.error_prefix().trim_end())),
+            EntryKind::Error(message) => {
+                Some(format!("**{}** {message}", lang.error_prefix().trim_end()))
+            }
             EntryKind::Tool { name, action, state, .. } => {
                 let mark = match state {
                     crate::tool_view::ToolState::Failed => "✗",
@@ -267,14 +269,19 @@ mod tests {
         let events = [
             ev(1, "chat_user", json!({"content": "find the leak"})),
             ev(2, "thinking", json!({"content": "hmm"})),
-            ev(3, "tool_call", json!({"name": "zyris__n__search__grep", "arguments": {"pattern": "leak"}, "result": {}})),
+            ev(
+                3,
+                "tool_call",
+                json!({"name": "zyris__n__search__grep", "arguments": {"pattern": "leak"}, "result": {}}),
+            ),
             ev(4, "chat_agent", json!({"content": "It is in **pool.rs**."})),
         ];
         let md = transcript_markdown(&events);
         assert!(md.starts_with("> find the leak\n\n- ✓ `grep`"), "{md}");
         assert!(md.ends_with("\n\nIt is in **pool.rs**."), "{md}");
         assert!(!md.contains("hmm"), "{md}");
-        let marker = ev(5, "subagent_update", json!({"child_session_id": "c-1", "status": "running"}));
+        let marker =
+            ev(5, "subagent_update", json!({"child_session_id": "c-1", "status": "running"}));
         let EntryKind::Subagent { child, .. } = entry_from(&marker).unwrap().kind else { panic!() };
         assert_eq!(child, "c-1");
     }

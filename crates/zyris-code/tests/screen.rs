@@ -607,7 +607,6 @@ fn the_folder_line_ends_with_the_stop_key_while_working() {
     assert!(!screen.contains("작업 중"), "{screen}");
 }
 
-
 /// **The plan is in the sidebar** (user decision, 2026-12-05), named with how far along it is,
 /// and no longer under the conversation.
 #[test]
@@ -823,7 +822,10 @@ fn the_quit_hint_wins_over_everything_else() {
     assert!(screen.contains("한 번 더"), "no quit hint:\n{screen}");
     let lines: Vec<&str> = screen.lines().collect();
     let strip = lines[lines.len() - STRIP_FROM_BOTTOM];
-    assert!(strip.contains("한 번 더") && !strip.contains("Esc"), "the hint is not on the folder line:\n{screen}");
+    assert!(
+        strip.contains("한 번 더") && !strip.contains("Esc"),
+        "the hint is not on the folder line:\n{screen}"
+    );
 }
 
 /// A single cell's foreground colour. Blinking appears as colour rather than text, so we check it this way.
@@ -2104,7 +2106,10 @@ fn a_finished_command_leaves_the_screen() {
     apply(&mut s, &Action::Frame(AppFrame::ExecDone { id: 1 }));
     let screen = dump(&mut s, 80, 12);
     assert!(!screen.contains("exec"), "a finished command is still shown:\n{screen}");
-    assert!(screen.contains("Esc 중단"), "the turn is still running but nothing is said:\n{screen}");
+    assert!(
+        screen.contains("Esc 중단"),
+        "the turn is still running but nothing is said:\n{screen}"
+    );
 }
 
 /// **Only clear the one that finished.** Clearing a running one because a different id finished would make the screen lie.

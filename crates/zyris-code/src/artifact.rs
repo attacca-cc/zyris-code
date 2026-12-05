@@ -204,7 +204,8 @@ fn chart_text(body: &str) -> Option<String> {
         format!("{t}{}", " ".repeat(width.saturating_sub(display_width(&t))))
     };
     let bar = |v: f64| {
-        let cells = if max > 0.0 { (v.max(0.0) / max * BAR as f64 * 8.0).round() as usize } else { 0 };
+        let cells =
+            if max > 0.0 { (v.max(0.0) / max * BAR as f64 * 8.0).round() as usize } else { 0 };
         let mut b = "█".repeat(cells / 8);
         b.push_str(["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"][cells % 8]);
         format!("{b}{}", " ".repeat(BAR - display_width(&b)))
@@ -220,7 +221,12 @@ fn chart_text(body: &str) -> Option<String> {
     for r in rows.iter().take(ROWS) {
         if single {
             let v = num(&r[series[0].0]);
-            out.push_str(&format!("{}  {} {}\n", pad(&name(r)), bar(v.unwrap_or(0.0)), shown(v, 0)));
+            out.push_str(&format!(
+                "{}  {} {}\n",
+                pad(&name(r)),
+                bar(v.unwrap_or(0.0)),
+                shown(v, 0)
+            ));
             continue;
         }
         out.push_str(&format!("{}\n", truncate_to(&name(r), LABEL * 2)));

@@ -1277,7 +1277,10 @@ fn detail_lines(
     let inner = inner.max(1);
     let mut out: Vec<Row> = Vec::new();
     let head = |text: String, colour: ratatui::style::Color| {
-        Row::Head(vec![Span::styled(text, Style::default().fg(colour).add_modifier(Modifier::BOLD))])
+        Row::Head(vec![Span::styled(
+            text,
+            Style::default().fg(colour).add_modifier(Modifier::BOLD),
+        )])
     };
     let plain = |text: &str, colour: ratatui::style::Color| {
         // By column only: tool output is raw text, never markdown.
@@ -1332,7 +1335,10 @@ fn detail_lines(
                 if room >= 8 {
                     out.push(Row::Text(vec![
                         Span::styled(place, place_style),
-                        Span::styled(format!("  {}", markdown::truncate_to(&h.text, room)), theme::muted()),
+                        Span::styled(
+                            format!("  {}", markdown::truncate_to(&h.text, room)),
+                            theme::muted(),
+                        ),
                     ]));
                 } else {
                     out.push(Row::Text(vec![Span::styled(place, place_style)]));
@@ -1500,7 +1506,8 @@ fn value_rows(
         // **A string that holds JSON is read as what it holds**: results often come back encoded.
         Value::String(s)
             if matches!(s.trim_start().chars().next(), Some('{' | '['))
-                && serde_json::from_str::<Value>(s).is_ok_and(|v| v.is_object() || v.is_array()) =>
+                && serde_json::from_str::<Value>(s)
+                    .is_ok_and(|v| v.is_object() || v.is_array()) =>
         {
             let inner: Value = serde_json::from_str(s).unwrap_or_default();
             value_rows(&inner, indent, room, base, out)
@@ -1552,7 +1559,10 @@ pub(crate) fn diff_line(
         DiffLine::Keep(s) => (format!(" {}", crate::wrap::expand_tabs(s)), theme::text_muted()),
         DiffLine::Skip(n) => (lang.diff_skip(*n), theme::subtle()),
     };
-    Line::from(Span::styled(markdown::truncate_to(&text, width.max(1)), Style::default().fg(colour)))
+    Line::from(Span::styled(
+        markdown::truncate_to(&text, width.max(1)),
+        Style::default().fg(colour),
+    ))
 }
 
 /// The mark a question's answer line wears. **Four columns, and the width is taken from it** —
@@ -2828,8 +2838,7 @@ mod tests {
             err: String::new(),
         };
         let out = detail_lines(&d, 60, ToolState::Ok, crate::lang::Lang::Ko);
-        let plain: Vec<String> =
-            out.iter().map(row_text).collect();
+        let plain: Vec<String> = out.iter().map(row_text).collect();
         assert!(plain[0].contains("완료"), "no headline saying it finished: {plain:?}");
         assert!(plain.iter().any(|l| l.contains("Up to date")), "no output body: {plain:?}");
         assert!(!plain.iter().any(|l| l.contains("exit_code")), "raw JSON keys show: {plain:?}");
@@ -2847,8 +2856,7 @@ mod tests {
             err: "error[E0308]".into(),
         };
         let out = detail_lines(&d, 60, ToolState::Failed, crate::lang::Lang::Ko);
-        let plain: Vec<String> =
-            out.iter().map(row_text).collect();
+        let plain: Vec<String> = out.iter().map(row_text).collect();
         assert!(plain.iter().any(|l| l.contains("종료 코드 3")), "{plain:?}");
         assert!(plain.iter().any(|l| l.contains("E0308")), "{plain:?}");
         assert!(
@@ -2869,8 +2877,7 @@ mod tests {
             err: String::new(),
         };
         let out = detail_lines(&d, 60, ToolState::Ok, crate::lang::Lang::Ko);
-        let plain: Vec<String> =
-            out.iter().map(row_text).collect();
+        let plain: Vec<String> = out.iter().map(row_text).collect();
         assert!(plain.iter().any(|l| l.contains("출력 없음")), "{plain:?}");
     }
 
@@ -2888,8 +2895,7 @@ mod tests {
             truncated: false,
         };
         let out = detail_lines(&d, 60, ToolState::Ok, crate::lang::Lang::Ko);
-        let plain: Vec<String> =
-            out.iter().map(row_text).collect();
+        let plain: Vec<String> = out.iter().map(row_text).collect();
         assert!(plain[0].contains("42"), "no scanned count: {plain:?}");
         let row = plain.iter().find(|l| l.contains("fn row_line")).expect("no match row");
         assert!(
@@ -2904,8 +2910,7 @@ mod tests {
         use crate::tool_view::{Detail, ToolState};
         let d = Detail::Paths { paths: vec!["a.rs".into()], truncated: true };
         let out = detail_lines(&d, 60, ToolState::Ok, crate::lang::Lang::Ko);
-        let plain: Vec<String> =
-            out.iter().map(row_text).collect();
+        let plain: Vec<String> = out.iter().map(row_text).collect();
         assert!(plain.iter().any(|l| l == "…"), "{plain:?}");
     }
 
@@ -2950,7 +2955,10 @@ mod tests {
             "note  null",
             "ok    false",
         ];
-        assert_eq!(plain, ["# 인자"].iter().chain(&want).map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            plain,
+            ["# 인자"].iter().chain(&want).map(|s| s.to_string()).collect::<Vec<_>>()
+        );
         assert!(!plain.iter().any(|l| l.contains('"') || l.contains('{')), "{plain:?}");
         let key = out.iter().flat_map(row_spans).find(|s| s.content == "command").unwrap();
         assert!(key.style.add_modifier.contains(Modifier::BOLD), "a key is bold");
@@ -2979,7 +2987,10 @@ mod tests {
         assert!(plain[1].starts_with("  ┌─ 인자 ─") && plain[1].ends_with('┐'), "{plain:#?}");
         assert!(plain[1..].iter().all(|l| w(l) == 40), "every edge lines up: {plain:#?}");
         assert!(plain.iter().any(|l| l.starts_with("  │ cmd  ls ")), "{plain:#?}");
-        assert!(plain.iter().any(|l| l.starts_with("  ├─ 결과 ─") && l.ends_with('┤')), "{plain:#?}");
+        assert!(
+            plain.iter().any(|l| l.starts_with("  ├─ 결과 ─") && l.ends_with('┤')),
+            "{plain:#?}"
+        );
         assert!(plain.iter().any(|l| l.starts_with("  │ a.txt ")), "{plain:#?}");
         assert!(plain.last().unwrap().starts_with("  └") && plain.last().unwrap().ends_with('┘'));
         assert_eq!(body[0] & crate::selection::BOXED, 0, "the row is not in the box");
@@ -3000,8 +3011,7 @@ mod tests {
             result: "{\n  \"ok\": true\n}".into(),
         };
         let out = detail_lines(&d, 60, ToolState::Ok, crate::lang::Lang::Ko);
-        let plain: Vec<String> =
-            out.iter().map(row_text).collect();
+        let plain: Vec<String> = out.iter().map(row_text).collect();
         assert!(plain.iter().any(|l| l == "# 인자"), "no arguments heading: {plain:?}");
         assert!(plain.iter().any(|l| l == "# 결과"), "no result heading: {plain:?}");
         assert!(plain.iter().any(|l| l.contains("git push")), "no arguments body: {plain:?}");
