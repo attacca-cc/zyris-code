@@ -17,8 +17,8 @@ use crate::markdown::{display_width, truncate_to};
 use crate::sidebar::{Section, Subagent};
 use crate::theme;
 
-/// How wide the column is, border included.
-pub const WIDTH: u16 = 32;
+/// How wide the column is: a blank cell, the border, then the column itself.
+pub const WIDTH: u16 = 33;
 /// Narrower than this and the conversation needs every column.
 pub const MIN_SCREEN: u16 = 100;
 /// The most lines the goal's own words take.
@@ -39,6 +39,10 @@ fn sections(state: &mut State) -> (Vec<Section>, Vec<Subagent>) {
 
 pub fn draw(frame: &mut Frame, area: Rect, state: &mut State) {
     let (sections, subagents) = sections(state);
+    // **One blank cell before the border.** A terminal that draws an Ambiguous character wide
+    // pushes the rest of a conversation row one cell right; the blank takes that push instead of
+    // the border (reported 2026-12-05).
+    let area = Rect { x: area.x + 1, width: area.width.saturating_sub(1), ..area };
     let block = Block::default()
         .borders(Borders::LEFT)
         .border_style(Style::default().fg(theme::border_light()));
@@ -210,6 +214,17 @@ mod tests {
         let y = rows.iter().position(|r| r.contains("Release notes")).unwrap() as u16;
         let x = rows[y as usize].find("Release").map(|b| rows[y as usize][..b].chars().count());
         assert_eq!(s.link_at(x.unwrap() as u16, y).as_deref(), Some("artifact:a1"));
+    }
+
+    /// The conversation stops a blank cell short of the border.
+    #[test]
+    fn a_blank_cell_stands_between_the_conversation_and_the_border() {
+        let mut s = with_subagent_and_artifact();
+        let rows = screen(&mut s, 120);
+        let row: Vec<char> = rows[0].chars().collect();
+        let border = row.iter().position(|c| *c == '│').expect("no border");
+        assert_eq!(border, (120 - WIDTH + 1) as usize, "{rows:#?}");
+        assert_eq!(row[border - 1], ' ');
     }
 
     #[test]
