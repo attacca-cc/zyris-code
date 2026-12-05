@@ -2483,9 +2483,10 @@ impl Lang {
         }
     }
     /// Says the result was cut short. **Without it, "nothing more matched" and "we stopped
-    /// looking" are indistinguishable.**
+    /// looking" are indistinguishable.** A bare `…`, in every language (user decision,
+    /// 2026-12-05).
     pub fn detail_truncated(self) -> &'static str {
-        self.pick("… 여기까지만 가져왔습니다", "… cut short here")
+        "…"
     }
     /// A reasoning chip with no title and no words yet.
     pub fn thinking(self) -> &'static str {
@@ -2508,9 +2509,6 @@ impl Lang {
     }
     pub fn detail_no_output(self) -> &'static str {
         self.pick("(출력 없음)", "(no output)")
-    }
-    pub fn detail_clipped(self) -> &'static str {
-        self.pick("… (잘렸습니다)", "… (clipped)")
     }
     /// The byte offset a ranged `file_io.read` started at. It keeps repeated reads of one file apart.
     pub fn action_from_byte(self, offset: i64) -> String {
@@ -2902,7 +2900,6 @@ mod tests {
             (ko.detail_error(), en.detail_error()),
             (ko.detail_timed_out(), en.detail_timed_out()),
             (ko.detail_no_output(), en.detail_no_output()),
-            (ko.detail_clipped(), en.detail_clipped()),
             (ko.default_shell(), en.default_shell()),
             (ko.picker_close(), en.picker_close()),
             (ko.picker_back(), en.picker_back()),
@@ -2974,7 +2971,6 @@ mod tests {
             en.detail_error(),
             en.detail_timed_out(),
             en.detail_no_output(),
-            en.detail_clipped(),
             en.default_shell(),
             en.picker_close(),
             en.picker_back(),

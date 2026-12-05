@@ -176,8 +176,10 @@ fn clip_body(s: String) -> String {
     if s.chars().count() <= BODY_LIMIT {
         return s;
     }
+    // A bare `…`, in no language: written into the body as it is read, a sentence here stayed in
+    // whatever language was set then (user decision, 2026-12-05).
     let cut: String = s.chars().take(BODY_LIMIT).collect();
-    format!("{cut}\n{}", crate::lang::current().detail_clipped())
+    format!("{cut}…")
 }
 
 /// What an opened row shows.
@@ -528,10 +530,7 @@ mod tests {
         match detail(&wire("terminal", "exec"), None, Some(&res), None) {
             Detail::Exec { out, .. } => {
                 assert!(out.chars().count() < BODY_LIMIT * 2);
-                assert!(
-                    out.ends_with(crate::lang::Lang::En.detail_clipped())
-                        || out.ends_with(crate::lang::Lang::Ko.detail_clipped())
-                );
+                assert!(out.ends_with("x…"), "{}", &out[out.len() - 10..]);
             }
             other => panic!("expected an exec detail, got {other:?}"),
         }

@@ -2906,7 +2906,7 @@ mod tests {
         let out = detail_lines(&d, 60, ToolState::Ok, crate::lang::Lang::Ko);
         let plain: Vec<String> =
             out.iter().map(row_text).collect();
-        assert!(plain.iter().any(|l| l.contains("여기까지만")), "{plain:?}");
+        assert!(plain.iter().any(|l| l == "…"), "{plain:?}");
     }
 
     fn row_spans(r: &Row) -> &Vec<Span<'static>> {
