@@ -138,6 +138,8 @@ pub enum Item {
         summary: String,
         /// Its chat's title; empty when the server sent none.
         title: String,
+        /// Its chat's id; empty from a server that sent none.
+        child: String,
     },
     /// What the agent asked. It stands **outside**, not inside the work card — it's something to answer.
     Question {
@@ -495,7 +497,7 @@ impl Timeline {
                     open_work = None;
                     out.push(Item::Error { seq, message: message.clone() });
                 }
-                EntryKind::Subagent { status, summary, title } => {
+                EntryKind::Subagent { status, summary, title, child } => {
                     // **A subagent's answer is a message, so it closes the stretch of working**
                     // (user decision, 2026-12-05): the reasoning after it — waiting on it, using
                     // it — opens a card of its own below it, in the order it happened.
@@ -505,6 +507,7 @@ impl Timeline {
                         status: *status,
                         summary: summary.clone(),
                         title: title.clone(),
+                        child: child.clone(),
                     });
                 }
                 EntryKind::Question { steps, answered } => {
@@ -1464,6 +1467,7 @@ mod tests {
                 status: crate::event::SubagentStatus::Completed,
                 summary: "결과".into(),
                 title: String::new(),
+                child: String::new(),
             },
         ));
         t.upsert(think(4, "대기 중"));

@@ -425,6 +425,10 @@ pub struct State {
     /// the person opens it** — the same rule the reasoning chips follow. Ctrl+T, or a click on
     /// the activity line.
     pub todos_open: bool,
+    /// Whether a subagent in this conversation is still working, worked out each frame
+    /// (`widgets::draw`). Its dot blinks and its row breathes even after the turn that started it
+    /// has ended, so the frames for that are owed while this is set.
+    pub subagent_running: bool,
     pub folds: Folds,
     pub input: Input,
     pub scroll: Scroll,
@@ -809,6 +813,7 @@ impl Default for State {
             timeline: Timeline::new(),
             todos: crate::todos::Todos::new(),
             todos_open: false,
+            subagent_running: false,
             folds: Folds::new(),
             input: Input::new(),
             scroll: Scroll::new(),
@@ -4045,7 +4050,8 @@ fn draws_immediately(actions: &[Action]) -> bool {
 /// terminal. That is what "it flickers while I type with the agent working" was (2026-09-15). The
 /// frame is asked for when the breath steps instead — see `transcript::BREATH_STEPS`.
 fn tick_draws_for_the_breath(state: &State, last_step: u64) -> bool {
-    state.running && crate::widgets::transcript::breath_step(state.breath_ms()) != last_step
+    (state.running || state.subagent_running)
+        && crate::widgets::transcript::breath_step(state.breath_ms()) != last_step
 }
 
 /// The second the enrolment window's countdown shows, `None` with no window up.
@@ -4064,9 +4070,10 @@ fn enroll_second(state: &State) -> Option<u64> {
 /// then and not on the fifty-nine ticks in between.
 fn picker_dot_moved(state: &State, last_blink: bool) -> bool {
     crate::widgets::activity::blink_on(state.blink_ms()) != last_blink
-        && state.picker.as_ref().is_some_and(|p| {
-            p.rows.iter().any(|r| r.status == Some(crate::picker::ThreadStatus::Running))
-        })
+        && (state.subagent_running
+            || state.picker.as_ref().is_some_and(|p| {
+                p.rows.iter().any(|r| r.status == Some(crate::picker::ThreadStatus::Running))
+            }))
 }
 
 /// How often usage and title are asked for again. Asking every frame would hammer the server.
@@ -4301,6 +4308,9 @@ fn open_target(
     if let Some(path) = url.strip_prefix(crate::markdown::DOC_SCHEME) {
         return open_doc(state, path, project, api, tx);
     }
+    if let Some(child) = url.strip_prefix(crate::widgets::SUBAGENT_LINK) {
+        return open_subagent(state, child, api, tx);
+    }
     match (url.strip_prefix(crate::widgets::ARTIFACT_LINK), peering) {
         (Some(id), Some(peering)) => open_artifact(state, id, api, peering, tx),
         _ => open_link(state, url),
@@ -4356,6 +4366,34 @@ fn open_artifact(
         if let Some(frame) = frame {
             let _ = tx.send((None, Action::Frame(frame)));
         }
+    });
+}
+
+/// A subagent's chat, read in a window: what it was asked, what it did, what it said (user
+/// decision, 2026-12-05).
+// shortcut: a snapshot — a subagent still running is not followed live; open it again to see more.
+fn open_subagent(
+    state: &mut State,
+    child: &str,
+    api: &Arc<AttaccaApiClient>,
+    tx: &mpsc::UnboundedSender<(Option<Origin>, Action)>,
+) {
+    let title = crate::sidebar::subagents(state.timeline.items())
+        .into_iter()
+        .find(|s| s.child == child)
+        .map(|s| s.name().to_string())
+        .unwrap_or_else(|| state.lang.sidebar_subagents().to_string());
+    let (api, tx, lang, child) = (Arc::clone(api), tx.clone(), state.lang, child.to_string());
+    tokio::spawn(async move {
+        let frame = match crate::conn::history(&api, &child).await {
+            Ok(events) => Frame::Document(Box::new((
+                title,
+                lang.subagent_chat().to_string(),
+                crate::event::transcript_markdown(&events),
+            ))),
+            Err(e) => Frame::Notice(format!("{e:#}")),
+        };
+        let _ = tx.send((None, Action::Frame(frame)));
     });
 }
 

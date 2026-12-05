@@ -1834,6 +1834,9 @@ impl Lang {
         }
     }
     // ── Sidebar
+    pub fn subagent_chat(self) -> &'static str {
+        self.pick("서브 에이전트의 대화", "The subagent's chat")
+    }
     pub fn doc_not_read(self, path: &str) -> String {
         match self {
             Lang::Ko => format!("프로젝트 문서를 읽지 못했습니다: {path}"),

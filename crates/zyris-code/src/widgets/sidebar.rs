@@ -26,6 +26,8 @@ const GOAL_LINES: usize = 3;
 
 /// The scheme an artifact row's link uses. `app::open_link` reads it back.
 pub const SCHEME: &str = "artifact:";
+/// The scheme a subagent row's link uses: its chat, opened in a window (`app::open_target`).
+pub const SUBAGENT_SCHEME: &str = "subagent:";
 
 /// Whether the column is drawn on a screen this wide, with this much to show.
 pub fn shown(state: &mut State, width: u16) -> bool {
@@ -61,18 +63,25 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut State) {
         let mut links: Vec<(usize, usize, String)> = Vec::new();
         let title = match section {
             Section::Subagents => {
+                // **Orange and blinking while it works, green once done, red if it failed**
+                // (user decision, 2026-12-05).
+                let lit = crate::widgets::activity::blink_on(state.blink_ms());
                 for s in &subagents {
                     let color = match s.status {
-                        SubagentStatus::Running => theme::tool(),
+                        SubagentStatus::Running if lit => theme::accent(),
+                        SubagentStatus::Running => theme::border_light(),
                         SubagentStatus::Completed => theme::success(),
                         SubagentStatus::Failed => theme::danger(),
                     };
+                    let name = truncate_to(s.name(), width.saturating_sub(2));
+                    // **A click opens its chat** (user decision, 2026-12-05).
+                    if !s.child.is_empty() {
+                        let url = format!("{SUBAGENT_SCHEME}{}", s.child);
+                        links.push((lines.len(), 2 + display_width(&name), url));
+                    }
                     lines.push(Line::from(vec![
                         Span::styled("● ", Style::default().fg(color)),
-                        Span::styled(
-                            truncate_to(s.name(), width.saturating_sub(2)),
-                            Style::default().fg(theme::text()),
-                        ),
+                        Span::styled(name, Style::default().fg(theme::text())),
                     ]));
                 }
                 lang.sidebar_subagents()
@@ -118,7 +127,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut State) {
                     let name =
                         a.title.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or(&a.name);
                     let shown = truncate_to(name, width);
-                    links.push((lines.len(), display_width(&shown), a.id.clone()));
+                    links.push((lines.len(), display_width(&shown), format!("{SCHEME}{}", a.id)));
                     lines.push(Line::from(Span::styled(
                         shown,
                         Style::default().fg(theme::accent()).add_modifier(Modifier::UNDERLINED),
@@ -143,13 +152,13 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut State) {
         let inner = block.inner(boxed);
         frame.render_widget(block, boxed);
         let inner = Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner };
-        for (row, len, id) in links {
+        for (row, len, url) in links {
             if row < inner.height as usize {
                 state.screen_links.push(ScreenLink {
                     row: inner.y + row as u16,
                     start: inner.x,
                     end: inner.x + len as u16,
-                    url: format!("{SCHEME}{id}"),
+                    url,
                 });
             }
         }
@@ -194,6 +203,7 @@ mod tests {
                 status: SubagentStatus::Running,
                 summary: "reading the logs".into(),
                 title: String::new(),
+                child: "c1".into(),
             },
         });
         s.sidebar = Sidebar { goal: None, artifacts: vec![artifact("a1", "Release notes")] };
@@ -219,6 +229,18 @@ mod tests {
         let y = rows.iter().position(|r| r.contains("Release notes")).unwrap() as u16;
         let x = rows[y as usize].find("Release").map(|b| rows[y as usize][..b].chars().count());
         assert_eq!(s.link_at(x.unwrap() as u16, y).as_deref(), Some("artifact:a1"));
+    }
+
+    /// **A subagent row opens its chat**, and its dot is orange while it works.
+    #[test]
+    fn a_subagent_row_is_a_link_to_its_chat() {
+        let mut s = with_subagent_and_artifact();
+        let rows = screen(&mut s, 120);
+        // The sidebar's copy, not the conversation's card with the same words.
+        let y = rows.iter().position(|r| r.contains("● reading the logs")).unwrap() as u16;
+        let x = rows[y as usize].rfind("reading").map(|b| rows[y as usize][..b].chars().count());
+        assert!(x.unwrap() as u16 > 120 - WIDTH, "{rows:#?}");
+        assert_eq!(s.link_at(x.unwrap() as u16, y).as_deref(), Some("subagent:c1"));
     }
 
     /// The conversation stops a blank cell short of the border.

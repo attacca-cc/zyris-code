@@ -17,6 +17,8 @@ pub struct Subagent {
     pub status: SubagentStatus,
     /// Its chat's title; empty when there is none yet.
     pub title: String,
+    /// Its chat's id, which a click opens; empty from a server that sent none.
+    pub child: String,
 }
 
 /// The title attacca gives a chat before it is named (`DEFAULT_SESSION_TITLE`).
@@ -110,9 +112,12 @@ pub fn subagents(items: &[Item]) -> Vec<Subagent> {
     items
         .iter()
         .filter_map(|item| match item {
-            Item::Subagent { status, summary, title, .. } => {
-                Some(Subagent { summary: summary.clone(), status: *status, title: title.clone() })
-            }
+            Item::Subagent { status, summary, title, child, .. } => Some(Subagent {
+                summary: summary.clone(),
+                status: *status,
+                title: title.clone(),
+                child: child.clone(),
+            }),
             _ => None,
         })
         .collect()
@@ -140,6 +145,7 @@ mod tests {
             summary: "look".into(),
             status: SubagentStatus::Running,
             title: String::new(),
+            child: String::new(),
         }]
     }
 
@@ -178,6 +184,7 @@ mod tests {
                 status,
                 summary: "look".into(),
                 title: String::new(),
+                child: String::new(),
             },
         };
         t.upsert(entry(SubagentStatus::Running));
@@ -187,7 +194,8 @@ mod tests {
             [Subagent {
                 summary: "look".into(),
                 status: SubagentStatus::Completed,
-                title: String::new()
+                title: String::new(),
+                child: String::new(),
             }]
         );
     }
@@ -199,6 +207,7 @@ mod tests {
             summary: "## Bottom line\nmore".into(),
             status: SubagentStatus::Running,
             title: title.into(),
+            child: String::new(),
         };
         assert_eq!(s("Sub-agent: research the vendor").name(), "Sub-agent: research the vendor");
         assert_eq!(s("").name(), "## Bottom line");

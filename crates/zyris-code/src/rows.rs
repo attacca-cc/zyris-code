@@ -846,6 +846,12 @@ fn make(item: &Item, width: u16, folds: &Folds, turn: Turn, lang: crate::lang::L
             let open = fold_of(folds, *seq).open;
             let shown = if folds_away && !open { SUBAGENT_LINES } else { rendered.lines.len() };
             let first = out.len();
+            // **While it works, its head breathes** (user decision, 2026-12-05: orange and
+            // blinking), the way a running card's does.
+            if *status == crate::event::SubagentStatus::Running {
+                breathing.push((out.len(), 0));
+                breathing.push((out.len(), 1));
+            }
             out.push(Line::from(vec![
                 Span::styled("└ ", Style::default().fg(colour)),
                 Span::styled(
@@ -2000,6 +2006,7 @@ mod tests {
                 status: crate::event::SubagentStatus::Running,
                 summary: "looking".into(),
                 title: String::new(),
+                child: String::new(),
             }),
             Some(1)
         );
@@ -2300,6 +2307,7 @@ mod tests {
             status,
             summary: summary.clone(),
             title: String::new(),
+            child: String::new(),
         };
         let done = [item(crate::event::SubagentStatus::Completed)];
 
@@ -2355,6 +2363,7 @@ mod tests {
                 status: crate::event::SubagentStatus::Completed,
                 summary: "하위 에이전트가 끝났다".into(),
                 title: String::new(),
+                child: String::new(),
             },
         ]
     }
@@ -2464,6 +2473,7 @@ mod tests {
                 status,
                 summary: "**세 파일**을 고쳤습니다.".into(),
                 title: String::new(),
+                child: String::new(),
             }];
             rows(&items, 60, &Folds::new(), crate::lang::Lang::Ko)
         };

@@ -38,6 +38,7 @@ pub mod plan;
 mod sidebar;
 /// The scheme of an artifact row's link in the sidebar.
 pub use sidebar::SCHEME as ARTIFACT_LINK;
+pub use sidebar::SUBAGENT_SCHEME as SUBAGENT_LINK;
 /// Public for the same reason as `activity` — `left_spans` is the pure seam tests read the
 /// bottom bar through.
 pub mod status;
@@ -61,6 +62,9 @@ use crate::selection;
 pub fn draw(frame: &mut Frame, state: &mut State) {
     let full = frame.area();
     TOP_OVERLAY.with(|o| o.set(None));
+    state.subagent_running = crate::sidebar::subagents(state.timeline.items())
+        .iter()
+        .any(|s| s.status == crate::event::SubagentStatus::Running);
 
     // The sidebar, when there is one, is carved out of the conversation's rows below.
     let area = full;
