@@ -1110,8 +1110,14 @@ impl State {
     /// **A message is out and nothing of its turn has come back**: say so under it (user decision,
     /// 2026-12-05). Taken down by the first thing of the turn that is not the message itself
     /// (`Frame::Event`), a send that failed (`unsend`), or leaving the conversation.
+    ///
+    /// **A new conversation says it is being set up**, an open one that the message is on its way
+    /// (user decision, 2026-12-06): the first message of a conversation also waits for it to be
+    /// made.
     pub fn start_sending(&mut self) {
-        self.timeline.set_pending(Some(self.lang.sending().to_string()));
+        let text =
+            if self.session_id.is_none() { self.lang.preparing() } else { self.lang.sending() };
+        self.timeline.set_pending(Some(text.to_string()));
     }
 
     /// A message that did not go out. **It comes back into the draft and its echo comes off the
@@ -3231,7 +3237,11 @@ fn apply_frame(state: &mut State, frame: &Frame) {
         // started. But then the screen being read moves on its own, and exceptions like
         // "late reasoning must not reopen it" keep piling on. Folding is left as the one
         // thing the user decides — Ctrl+O.
-        Frame::Delta { kind, text } => state.timeline.push_delta(*kind, text),
+        Frame::Delta { kind, text } => {
+            // The agent is answering: the message got there.
+            state.timeline.set_pending(None);
+            state.timeline.push_delta(*kind, text)
+        }
         Frame::Status { running } => {
             // **The end of a turn is when the queue gets flushed.** Sending is I/O and
             // cannot happen here — only raise the flag and `run` picks it up. Same trick as
@@ -3260,6 +3270,13 @@ fn apply_frame(state: &mut State, frame: &Frame) {
             if !*running {
                 // The line belongs to the run that just ended; the next turn writes its own.
                 state.reasoning_title = None;
+            }
+            // **A turn that ended leaves nothing streaming behind**: reasoning that never went
+            // durable sat under the finished turn as a card reading `완료` until the thread was
+            // opened again (2026-12-06 user report), and a turn that ended without a word back
+            // must not leave "sending" up.
+            if state.running && !*running {
+                state.timeline.end_turn();
             }
             state.running = *running;
         }
@@ -10395,6 +10412,48 @@ mod tests {
         apply(&mut s, &Action::Submit("again".into()));
         s.unsend("again", "down".into());
         assert!(!pending(&mut s), "a failed send left it up");
+    }
+
+    /// **"Preparing" for a new conversation, "sending" for an open one, until the agent is seen
+    /// reasoning** (user decision, 2026-12-06). The first reasoning streams as a delta, not an
+    /// event, and the card above the row is still the live one; a turn that ends takes what
+    /// streamed with it.
+    #[test]
+    fn the_sending_row_says_which_wait_it_is_and_goes_with_the_first_reasoning() {
+        use crate::timeline::Item;
+        let text = |s: &mut State| {
+            s.timeline.items().iter().find_map(|i| match i {
+                Item::Pending { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+        };
+        let mut s = state();
+        s.lang = crate::lang::Lang::Ko;
+        s.connected = true;
+        apply(&mut s, &Action::Submit("hello".into()));
+        assert_eq!(text(&mut s).as_deref(), Some("세션 준비 중…"));
+
+        let mut s = state();
+        s.lang = crate::lang::Lang::Ko;
+        s.connected = true;
+        s.session_id = Some("s1".into());
+        apply(&mut s, &Action::Submit("hello".into()));
+        assert_eq!(text(&mut s).as_deref(), Some("메시지 전송 중…"));
+        apply(&mut s, &Action::Frame(Frame::Status { running: true }));
+        assert!(text(&mut s).is_some(), "running is not the agent answering");
+        apply(
+            &mut s,
+            &Action::Frame(Frame::Delta { kind: ZDeltaKind::Reasoning, text: "hm".into() }),
+        );
+        assert_eq!(text(&mut s), None);
+
+        // The turn ends with that reasoning never gone durable: nothing is left under it.
+        apply(&mut s, &Action::Frame(Frame::Status { running: false }));
+        assert!(
+            !s.timeline.items().iter().any(|i| matches!(i, Item::Work { .. })),
+            "{:?}",
+            s.timeline.items()
+        );
     }
 
     /// **A highlight on screen means Ctrl+C copies, even when the words under it were lost**
