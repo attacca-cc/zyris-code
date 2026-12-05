@@ -30,6 +30,7 @@ pub mod mode;
 pub mod newproject;
 pub mod notice;
 pub mod panel;
+pub mod pasted;
 pub mod peering;
 pub mod picker;
 pub mod plan;

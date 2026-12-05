@@ -581,13 +581,14 @@ impl Session {
         agent_id: &str,
         message: &str,
         mode: crate::mode::Mode,
+        data: &[zyris::Datum],
     ) -> Result<Opened> {
         if let Some(id) = &self.id {
             return Ok(Opened { id: id.clone(), sent: false });
         }
         match mode.route() {
-            Route::Job { ghost } => self.open_job(api, agent_id, message, ghost).await,
-            Route::Thread => self.open_thread(api, agent_id, message).await,
+            Route::Job { ghost } => self.open_job(api, agent_id, message, ghost, data).await,
+            Route::Thread => self.open_thread(api, agent_id, message, data).await,
         }
     }
 
@@ -598,6 +599,7 @@ impl Session {
         agent_id: &str,
         message: &str,
         ghost: bool,
+        data: &[zyris::Datum],
     ) -> Result<Opened> {
         let job = within(
             api,
@@ -615,7 +617,8 @@ impl Session {
                 factcheck: false,
                 // Ghost: the job keeps no memory of what it saw.
                 ghost,
-                data: vec![],
+                // The draft's pictures ride in with the message that opens the job.
+                data: data.to_vec(),
             }),
         )
         .await
@@ -641,10 +644,12 @@ impl Session {
         api: &AttaccaApiClient,
         agent_id: &str,
         message: &str,
+        data: &[zyris::Datum],
     ) -> Result<Opened> {
         let lang = crate::lang::current();
         let asked = api.create_thread(ZNewThread {
             message: Some(message.to_string()),
+            data: data.to_vec(),
             agent_id: Some(agent_id.to_string()),
             project_id: self.project.clone(),
             ..Default::default()

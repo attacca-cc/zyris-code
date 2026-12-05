@@ -1685,6 +1685,24 @@ impl Lang {
         )
     }
     /// `Ctrl+V` where the clipboard cannot be read from here: over SSH, or with no clipboard tool.
+    /// What stands for a picture in the draft until it is sent.
+    pub fn image_marker(self, n: usize) -> String {
+        match self {
+            Lang::Ko => format!("[사진 #{n}]"),
+            Lang::En => format!("[Image #{n}]"),
+        }
+    }
+    pub fn image_too_big(self, name: &str, bytes: usize) -> String {
+        let mib = bytes as f64 / (1024.0 * 1024.0);
+        match self {
+            Lang::Ko => {
+                format!("{name}은(는) {mib:.1} MiB라 붙일 수 없습니다 ‒ 사진은 4 MiB까지입니다.")
+            }
+            Lang::En => {
+                format!("{name} is {mib:.1} MiB and can't be attached ‒ pictures go up to 4 MiB.")
+            }
+        }
+    }
     pub fn paste_not_read(self) -> &'static str {
         self.pick(
             "여기서는 클립보드를 읽을 수 없습니다 ‒ 터미널의 붙여넣기(Ctrl+Shift+V, 우클릭)를 쓰세요.",

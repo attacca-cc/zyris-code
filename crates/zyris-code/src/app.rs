@@ -277,6 +277,10 @@ pub enum Action {
     Home,
     End,
     Submit(String),
+    /// Ctrl+C with something typed: the draft goes, whole.
+    ClearDraft,
+    /// A picture into the draft: its marker at the cursor, its bytes into `State::images`.
+    AttachImage(crate::pasted::Image),
     Wheel(i32),
     /// Keyboard page scroll. Same sign as `Wheel` — positive goes up. The wheel is
     /// the only other way to scroll, and not every terminal delivers wheel events
@@ -520,6 +524,14 @@ pub struct State {
     /// Links visible in the final composed frame, in absolute screen cells. Rebuilt every frame
     /// so an overlay can replace both the drawing and the hit target underneath it.
     pub screen_links: Vec<ScreenLink>,
+    /// The pull request's number on the git strip, as drawn last frame. **A plain click opens it**
+    /// (user decision, 2026-12-05): that row starts no selection, so the click means nothing else.
+    pub pull_link: Option<ScreenLink>,
+    /// Pictures put into a draft, each by the marker that stands for it in the text. One goes out
+    /// with the message whose text still holds its marker (`pasted`).
+    pub images: Vec<(String, crate::pasted::Image)>,
+    /// How many pictures this window has numbered, so a marker is never used twice.
+    pub images_made: usize,
     /// The selected range, in **screen** coordinates. **It survives releasing the mouse** — if
     /// it vanished on release there would be no moment to press Ctrl+C.
     ///
@@ -831,6 +843,9 @@ impl Default for State {
             view_links: Vec::new(),
             view_body: Vec::new(),
             screen_links: Vec::new(),
+            pull_link: None,
+            images: Vec::new(),
+            images_made: 0,
             drag: None,
             drag_top: 0,
             drag_anchor: None,
@@ -1493,6 +1508,15 @@ pub fn paste_text(text: &str) -> String {
         .collect()
 }
 
+/// What a terminal paste becomes: the pictures, when it is nothing but image file paths — a file
+/// dropped on the window arrives as its path — and otherwise the text.
+fn pasted(text: &str) -> Vec<Action> {
+    match crate::pasted::files_in(text) {
+        Some(images) => images.into_iter().map(Action::AttachImage).collect(),
+        None => vec![Action::Paste(paste_text(text))],
+    }
+}
+
 /// What `Tab` puts into a draft, and what a pasted tab becomes (`paste_text`).
 const TAB: &str = "    ";
 
@@ -1801,6 +1825,12 @@ pub fn on_key(state: &State, key: KeyEvent) -> Vec<Action> {
         // intend is the one that cannot be taken back. **Esc is the key that stops a turn, and it
         // is the only one** (2026-09-15). Copy was decided at the top: this arm is only reached
         // with nothing selected.
+        // **Ctrl+C over a typed draft wipes the draft** (user decision, 2026-12-05), the shell's own
+        // habit; with nothing typed it is the quit below. Not under a list or a window: what is
+        // typed there is not the draft.
+        KeyCode::Char('c') if ctrl && !state.input.text.is_empty() && !covered(state) => {
+            vec![Action::ClearDraft]
+        }
         KeyCode::Char('c') if ctrl => {
             // **Two presses, so one accident does not close the window.** A turn running, or a
             // stop that never took because the server hung, no longer stands between the press
@@ -2446,6 +2476,21 @@ pub fn apply(state: &mut State, action: &Action) {
             if let Some(key) = key {
                 state.flip_fold(key);
             }
+        }
+        Action::ClearDraft => {
+            state.input.take();
+            state.recall = None;
+        }
+        Action::AttachImage(image) => {
+            if !image.fits() {
+                state.set_error(state.lang.image_too_big(&image.name, image.bytes.len()));
+                return;
+            }
+            state.images_made += 1;
+            let marker = state.lang.image_marker(state.images_made);
+            state.input.insert_str(&marker);
+            state.images.push((marker, image.clone()));
+            state.recall = None;
         }
         Action::ToggleTodos => state.todos_open = !state.todos_open,
         Action::TogglePlan => {
@@ -4182,9 +4227,13 @@ fn clipboard_key(state: &mut State, action: &Action, tx: &mpsc::UnboundedSender<
         Action::PasteClipboard => {
             let (tx, lang) = (tx.clone(), state.lang);
             tokio::task::spawn_blocking(move || {
-                let action = match crate::clipboard::read() {
-                    Some(text) => Action::Paste(paste_text(&text)),
-                    None => Action::Frame(Frame::Notice(lang.paste_not_read().to_string())),
+                // **A picture first**: asked for text, a clipboard holding one hands over nothing.
+                let action = match crate::clipboard::read_image() {
+                    Some(image) => Action::AttachImage(image),
+                    None => match crate::clipboard::read() {
+                        Some(text) => Action::Paste(paste_text(&text)),
+                        None => Action::Frame(Frame::Notice(lang.paste_not_read().to_string())),
+                    },
                 };
                 let _ = tx.send((None, action));
             });
@@ -4523,6 +4572,11 @@ fn mouse_actions(state: &State, m: crossterm::event::MouseEvent) -> Vec<Action> 
         MouseEventKind::ScrollUp => vec![Action::Wheel(1)],
         MouseEventKind::ScrollDown => vec![Action::Wheel(-1)],
         MouseEventKind::Down(MouseButton::Left) => {
+            if let Some(l) = state.pull_link.as_ref().filter(|l| {
+                l.row == m.row && (l.start..l.end).contains(&m.column) && !l.url.is_empty()
+            }) {
+                return vec![Action::OpenLink(l.url.clone())];
+            }
             // **A Ctrl+click opens a link instead of starting a drag.** The terminal is expected
             // to open OSC 8 hyperlinks on Ctrl+click — but with mouse capture on, Alacritty
             // forwards the click to the app rather than opening it (alacritty#8129). Opening it
@@ -5288,7 +5342,9 @@ async fn run_inner(
                         }
                     }
                     TermEvent::Paste(text) => {
-                        apply(&mut state, &Action::Paste(paste_text(&text)));
+                        for action in pasted(&text) {
+                            apply(&mut state, &action);
+                        }
                     }
                     // **This screen is selectable too.** Dropping mouse events here left the
                     // enrolment window — the one thing on it worth copying — impossible to drag
@@ -5558,7 +5614,7 @@ async fn run_inner(
                     // A paste is not a key — it goes in as one chunk, not split on Enter.
                     TermEvent::Paste(text) => {
                         seen_paste = true;
-                        vec![Action::Paste(paste_text(&text))]
+                        pasted(&text)
                     }
                     // **The click that gave the window focus back is not a click in the app.**
                     // On Windows the activating click is delivered to us as well, and a press
@@ -7903,9 +7959,10 @@ async fn flush_queue(
     }
     let agent_id = agent_id.as_str();
     while let Some(text) = state.queued.first().cloned() {
-        match send(api, session, agent_id, &text, state.last_cursor, state.mode, tx).await {
+        match send(api, session, agent_id, &text, state, tx).await {
             Ok(()) => {
                 state.queued.remove(0);
+                state.images.retain(|(marker, _)| !text.contains(marker.as_str()));
                 // **A held message goes up when it really goes out, not when it was typed.**
                 // Until then it is still editable — ↑ pulls it back out of the queue — and an
                 // echo left behind by a message that was pulled back would be a line nobody
@@ -7965,8 +8022,9 @@ async fn deliver(
         state.unsend(text, why);
         return;
     }
-    if let Err(e) = send(api, session, agent_id, text, state.last_cursor, state.mode, tx).await {
-        state.unsend(text, e.to_string());
+    match send(api, session, agent_id, text, state, tx).await {
+        Ok(()) => state.images.retain(|(marker, _)| !text.contains(marker.as_str())),
+        Err(e) => state.unsend(text, e.to_string()),
     }
     // **Level now, not on the next tick**: a Shift+Tab in between would change the mode of a
     // conversation that already exists.
@@ -8001,17 +8059,19 @@ async fn send(
     session: &mut Session,
     agent_id: &str,
     text: &str,
-    after: Option<i64>,
-    mode: Mode,
+    state: &State,
     tx: &mpsc::UnboundedSender<AppMsg>,
 ) -> anyhow::Result<()> {
-    let opened = session.open_for(api, agent_id, text, mode).await?;
+    // The pictures whose markers the text still holds go with it (`pasted`).
+    let data = crate::pasted::datums(&state.images, text);
+    let after = state.last_cursor;
+    let opened = session.open_for(api, agent_id, text, state.mode, &data).await?;
     let id = opened.id;
     // **For jobs and works the opening request already consumed the first message**
     // (`ZNewJob::message`). Sending again here puts the same words in twice, and the job
     // reads that as a new instruction.
     if !opened.sent {
-        crate::conn::within(api, api.send_message(id.clone(), text.to_string(), vec![]))
+        crate::conn::within(api, api.send_message(id.clone(), text.to_string(), data))
             .await
             .map_err(|e| anyhow::anyhow!(crate::lang::current().send_failed(&e.to_string())))?;
     }
@@ -10221,6 +10281,45 @@ mod tests {
         assert!(s.selection.is_none(), "the highlight outlived its copy");
         assert!(!s.quit_pending(), "a copy counted towards the quit");
         assert_eq!(on_key(&s, c), vec![Action::ArmQuit]);
+    }
+
+    /// **Ctrl+C over a typed draft wipes it** (user decision, 2026-12-05); a selection still
+    /// copies first, and with nothing typed the next press is the quit.
+    #[test]
+    fn ctrl_c_wipes_a_draft_before_it_quits() {
+        let mut s = state();
+        s.input.insert_str("반쯤 쓴 말");
+        let c = key(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        s.selection = Some("고른 것".into());
+        assert_eq!(on_key(&s, c), vec![Action::Copy], "a selection copies first");
+        s.selection = None;
+        assert_eq!(on_key(&s, c), vec![Action::ClearDraft]);
+        apply(&mut s, &Action::ClearDraft);
+        assert!(s.input.text.is_empty(), "the draft survived");
+        assert_eq!(on_key(&s, c), vec![Action::ArmQuit]);
+    }
+
+    /// **A picture goes into the draft as a marker** and waits for the message that holds it; one
+    /// too big for the gateway is refused out loud, not dropped.
+    #[test]
+    fn a_pasted_picture_is_a_marker_in_the_draft() {
+        let mut s = state();
+        s.lang = crate::lang::Lang::En;
+        let image = |len: usize| crate::pasted::Image {
+            name: "shot.png".into(),
+            media_type: "image/png".into(),
+            bytes: vec![0; len],
+        };
+        s.input.insert_str("see ");
+        apply(&mut s, &Action::AttachImage(image(3)));
+        apply(&mut s, &Action::AttachImage(image(3)));
+        assert_eq!(s.input.text, "see [Image #1][Image #2]");
+        assert_eq!(s.images.len(), 2);
+        assert_eq!(crate::pasted::datums(&s.images, "see [Image #2]").len(), 1);
+
+        apply(&mut s, &Action::AttachImage(image(zyris::INLINE_BLOB_MAX + 1)));
+        assert_eq!(s.images.len(), 2, "an oversized picture was kept");
+        assert!(!s.input.text.contains("#3"), "{}", s.input.text);
     }
 
     /// **Ctrl+Shift+C never quits**, selection or not, behind any window, and in either case the
@@ -12589,8 +12688,9 @@ mod interaction {
         let mut s = state();
         press(&mut s, KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert!(s.quit_pending());
-        press(&mut s, KeyCode::Char('x'), KeyModifiers::NONE);
-        assert!(!s.quit_pending(), "typing did not disarm it");
+        // A key that types nothing: with a draft, Ctrl+C would wipe it instead (2026-12-05).
+        press(&mut s, KeyCode::Left, KeyModifiers::NONE);
+        assert!(!s.quit_pending(), "a key did not disarm it");
         assert_eq!(
             on_key(&s, key(KeyCode::Char('c'), KeyModifiers::CONTROL)),
             vec![Action::ArmQuit]
@@ -12613,7 +12713,8 @@ mod interaction {
             since: Instant::now(),
             session: None,
         });
-        type_in(&mut s, "half a thought");
+        // A typed draft is wiped by Ctrl+C before any quit (2026-12-05); a held one is not.
+        s.queued.push("half a thought".into());
         press(&mut s, KeyCode::Char('c'), KeyModifiers::CONTROL);
         let (_, text, _) = crate::widgets::activity::parts(&s);
         assert!(text.contains("1 running job"), "{text}");

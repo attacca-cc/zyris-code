@@ -42,6 +42,32 @@ pub struct Pull {
     pub removed: usize,
     pub checks: Checks,
     pub merged: bool,
+    /// GitHub says it cannot go in as it stands: closed, conflicting, a draft, behind, or held by
+    /// a rule (`mergeable_state`).
+    pub blocked: bool,
+    /// GitHub has not worked out yet whether it merges (`mergeable` still `null`).
+    pub deciding: bool,
+    /// Its page, where a click on the number goes.
+    pub url: String,
+}
+
+impl Pull {
+    /// The colour its number wears (user decision, 2026-12-05): purple once merged, yellow while
+    /// CI runs or GitHub is still deciding, red when it cannot be merged, green when it can.
+    /// **CI running outranks blocked**: a required check still going is what holds it then.
+    pub fn colour(&self) -> ratatui::style::Color {
+        if self.merged {
+            theme::merged()
+        } else if self.checks == Checks::Running {
+            theme::warning()
+        } else if self.blocked || self.checks == Checks::Failed {
+            theme::danger()
+        } else if self.deciding {
+            theme::warning()
+        } else {
+            theme::diff_add()
+        }
+    }
 }
 
 /// What the checks on the head commit add up to.
@@ -329,13 +355,8 @@ fn pieces(
     // request, and neither belongs among marks that describe the working tree.
     let mut pr: Vec<Span<'static>> = Vec::new();
     if let (Some(p), false) = (pull, matches!(level, Level::ShortBranch | Level::NoGit)) {
-        // **Yellow while it is somebody else's turn, purple once it has landed.** The number
-        // carries the colour because the number is the thing being talked about.
-        let state = match p.merged {
-            true => Style::default().fg(theme::merged()),
-            false => Style::default().fg(theme::warning()),
-        };
-        pr.push(Span::styled(format!("#{}", p.number), state));
+        // The number carries the colour because the number is the thing being talked about.
+        pr.push(Span::styled(format!("#{}", p.number), Style::default().fg(p.colour())));
         let size = Diff { added: p.added, removed: p.removed };
         if !matches!(level, Level::NoPullSize | Level::NoCounts) && !size.is_nothing() {
             pr.push(Span::styled(format!(" +{}", p.added), Style::default().fg(theme::diff_add())));
@@ -709,6 +730,21 @@ mod tests {
         assert_eq!(merged, theme::merged(), "a landed one is over");
     }
 
+    /// **The number's colour is the merge state** (user decision, 2026-12-05).
+    #[test]
+    fn the_number_says_whether_it_can_be_merged() {
+        let ready = Pull { checks: Checks::Passed, ..open_pull() };
+        assert_eq!(ready.colour(), theme::diff_add(), "mergeable is green");
+        assert_eq!(Pull { checks: Checks::Quiet, ..ready.clone() }.colour(), theme::diff_add());
+        assert_eq!(open_pull().colour(), theme::warning(), "CI running is yellow");
+        let held = Pull { blocked: true, ..open_pull() };
+        assert_eq!(held.colour(), theme::warning(), "a required check still running holds it");
+        assert_eq!(Pull { blocked: true, ..ready.clone() }.colour(), theme::danger());
+        assert_eq!(Pull { checks: Checks::Failed, ..ready.clone() }.colour(), theme::danger());
+        assert_eq!(Pull { deciding: true, ..ready.clone() }.colour(), theme::warning());
+        assert_eq!(Pull { merged: true, blocked: true, ..ready }.colour(), theme::merged());
+    }
+
     /// **The number outlives its own counts.** When the row gets tight, what is dropped is the
     /// size of the pull request; which pull request it is stays, because that is the part a
     /// person cannot work out from anything else on the row.
@@ -748,7 +784,14 @@ mod tests {
 
     /// A branch with an open pull request on it, checks still going.
     fn open_pull() -> Pull {
-        Pull { number: 53, added: 118, removed: 30, checks: Checks::Running, merged: false }
+        Pull {
+            number: 53,
+            added: 118,
+            removed: 30,
+            checks: Checks::Running,
+            merged: false,
+            ..Default::default()
+        }
     }
 
     fn dirty() -> Repo {

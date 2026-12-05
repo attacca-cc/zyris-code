@@ -124,6 +124,7 @@ pub fn draw(frame: &mut Frame, state: &mut State) {
         }
         None => input::draw(frame, chunks[4], state),
     };
+    state.pull_link = pull_link(state, chunks[4]);
     // **Something always gets the cursor.** A frame that asks for no position makes ratatui hide
     // it, and it stays hidden until some later frame asks — so a surface with no field of its own
     // (a question card being chosen from rather than typed into) used to leave the cursor nowhere
@@ -472,6 +473,31 @@ fn mark_transcript_links(frame: &mut Frame, state: &State) {
 /// dragging anywhere extracts what the cursor covers.
 /// Where a drag stops on row `y`: the sidebar's first column on its rows, past the screen elsewhere.
 /// **A selection is the conversation's text** ‒ the sidebar is neither washed nor copied with it.
+/// Where the strip drew the pull request's number, so a click there can open it. The same spans
+/// `input::draw` laid out, measured the same way.
+fn pull_link(state: &State, area: Rect) -> Option<crate::app::ScreenLink> {
+    let pull = state.pull.as_ref().filter(|_| state.asking.is_none())?;
+    let number = format!("#{}", pull.number);
+    let spans = crate::repo::spans(
+        area.width,
+        &state.cwd,
+        state.home.as_deref(),
+        state.repo.as_ref(),
+        Some(pull),
+    );
+    let mut x = area.x;
+    spans.iter().find_map(|s| {
+        let start = x;
+        x += display_width(&s.content) as u16;
+        (s.content == number).then(|| crate::app::ScreenLink {
+            row: area.y,
+            start,
+            end: x,
+            url: pull.url.clone(),
+        })
+    })
+}
+
 fn sidebar_edge(side: Option<Rect>, y: u16) -> u16 {
     match side {
         Some(r) if (r.y..r.bottom()).contains(&y) => r.x,
@@ -598,5 +624,25 @@ mod tests {
         assert!(row(0).starts_with('┌') && row(0).ends_with('┐'), "{:?}", row(0));
         assert!(row(0).contains('…'), "{:?}", row(0));
         assert!(row(2).starts_with('└') && row(2).ends_with('┘'), "{:?}", row(2));
+    }
+
+    /// **The pull request's number is where a click opens it**, cell for cell as drawn.
+    #[test]
+    fn the_pull_requests_number_is_a_link_where_it_is_drawn() {
+        let mut s = State::new();
+        s.cwd = "/w".into();
+        s.pull = Some(crate::repo::Pull {
+            number: 53,
+            url: "https://github.com/o/r/pull/53".into(),
+            ..Default::default()
+        });
+        let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        term.draw(|f| draw(f, &mut s)).unwrap();
+        let link = s.pull_link.clone().expect("the number is on the strip");
+        let buf = term.backend().buffer().clone();
+        let cells: String =
+            (link.start..link.end).map(|x| buf[(x, link.row)].symbol().to_string()).collect();
+        assert_eq!(cells, "#53");
+        assert_eq!(link.url, "https://github.com/o/r/pull/53");
     }
 }

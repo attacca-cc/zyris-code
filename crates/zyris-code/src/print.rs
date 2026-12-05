@@ -69,7 +69,7 @@ pub async fn run(api: Arc<AttaccaApiClient>, prompt: &str) -> anyhow::Result<()>
     // second product, and a job is what shows up in attacca's job list.
     let mut session = Session::new();
     let opened = session
-        .open_for(&api, &agent_id, prompt, crate::mode::Mode::Work)
+        .open_for(&api, &agent_id, prompt, crate::mode::Mode::Work, &[])
         .await
         .map_err(|e| anyhow::anyhow!("could not open a thread: {e}"))?;
 
