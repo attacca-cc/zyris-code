@@ -160,7 +160,7 @@ pub fn transcript_markdown(events: &[ZSessionEvent]) -> String {
                 let short = name.rsplit("__").next().unwrap_or(&name).to_string();
                 let action = crate::tool_view::one_line(&action);
                 out.push_str(if in_list { "\n" } else { "\n\n" });
-                out.push_str(&format!("- {mark} `{short}` {action}").trim_end().to_string());
+                out.push_str(format!("- {mark} `{short}` {action}").trim_end());
                 in_list = true;
                 continue;
             }
