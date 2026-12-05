@@ -5522,7 +5522,7 @@ dependencies = [
 
 [[package]]
 name = "zyris-code"
-version = "0.5.4"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
