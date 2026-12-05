@@ -603,7 +603,7 @@ fn the_folder_line_ends_with_the_stop_key_while_working() {
     let screen = dump(&mut s, 60, 12);
     let lines: Vec<&str> = screen.lines().collect();
     let strip = lines[lines.len() - STRIP_FROM_BOTTOM];
-    assert!(strip.trim_end().ends_with("Esc 중단"), "{screen}");
+    assert!(strip.trim_end().ends_with("─ Esc 중단 ─"), "{screen}");
     assert!(!screen.contains("작업 중"), "{screen}");
 }
 

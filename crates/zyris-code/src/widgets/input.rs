@@ -40,10 +40,11 @@ fn note(state: &State, width: u16) -> Option<(ratatui::style::Color, String)> {
     (!text.is_empty()).then_some((colour, text))
 }
 
-/// How wide the folder line's own part is: the row, less the note at its end and a blank.
+/// How wide the folder line's own part is: the row, less the note at its end, the blank either
+/// side of it and the closing rule.
 pub fn strip_width(state: &State, width: u16) -> u16 {
     match note(state, width) {
-        Some((_, text)) => width.saturating_sub(crate::markdown::display_width(&text) as u16 + 1),
+        Some((_, text)) => width.saturating_sub(crate::markdown::display_width(&text) as u16 + 3),
         None => width,
     }
 }
@@ -74,8 +75,11 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &State) -> bool {
         state.repo.as_ref(),
         state.pull.as_ref(),
     );
+    // **The rule closes after the note** (user decision, 2026-12-05: `── Esc 중단 ─`, not a note
+    // left hanging at the edge).
     if let Some((colour, text)) = note(state, area.width) {
-        strip.push(Span::styled(format!(" {text}"), Style::default().fg(colour)));
+        strip.push(Span::styled(format!(" {text} "), Style::default().fg(colour)));
+        strip.push(Span::styled("─", Style::default().fg(theme::border())));
     }
     let mut lines = vec![Line::from(strip)];
     for (i, text) in wrapped[start..].iter().take(rows).enumerate() {
