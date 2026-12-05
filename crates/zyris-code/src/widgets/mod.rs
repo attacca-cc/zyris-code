@@ -685,6 +685,26 @@ mod tests {
         assert!(copied.contains("inside the window") && !copied.contains("behind"), "{copied:?}");
     }
 
+    /// **A window's text has one blank inside each wall** (user decision, 2026-12-05).
+    #[test]
+    fn a_window_keeps_one_blank_inside_each_wall() {
+        let mut s = State::new();
+        let long = "x".repeat(60);
+        s.panel = Some(crate::panel::document(
+            "doc",
+            "https://e.com/d",
+            vec![ratatui::text::Line::from(long.clone())],
+        ));
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        term.draw(|f| draw(f, &mut s)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let row = (0..30)
+            .map(|y| (0..100).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>())
+            .find(|r| r.contains(&long))
+            .expect("the line is drawn");
+        assert!(row.contains(&format!("│ {long} │")), "{row:?}");
+    }
+
     /// **The pull request's number is where a click opens it**, cell for cell as drawn.
     #[test]
     fn the_pull_requests_number_is_a_link_where_it_is_drawn() {

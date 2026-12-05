@@ -53,7 +53,9 @@ pub fn draw(frame: &mut Frame, area: Rect, panel: &mut Panel, lang: crate::lang:
         .unwrap_or(0);
     // Never wider than the screen: a floor above it drew the box past a narrow terminal's edge.
     let w = (widest as u16 + 4).min(area.width.saturating_sub(4)).max(20.min(area.width));
-    let inner_w = w.saturating_sub(2) as usize;
+    // **One blank inside each wall** (user decision, 2026-12-05): the border, a space, the text,
+    // a space, the border. The `+ 4` above is those four cells.
+    let inner_w = w.saturating_sub(4) as usize;
     // **The key hint wraps like everything else in the box.** It was one line cut at the border,
     // and on a narrow terminal the half that said what `d` and `u` do was the half that went.
     let hint = wrap::line(Line::from(Span::styled(keys, theme::muted())), inner_w);
@@ -78,6 +80,7 @@ pub fn draw(frame: &mut Frame, area: Rect, panel: &mut Panel, lang: crate::lang:
     let want_h = (body.len() as u16).saturating_add(2 + fixed).max(5);
     let h = want_h.min(area.height.saturating_mul(4) / 5).max(3);
     let inner = super::overlay(frame, area, w, h, &panel.title);
+    let inner = Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner };
 
     let width = inner.width as usize;
     // The last rows are the hint; the button (when present) sits above it; everything above that
