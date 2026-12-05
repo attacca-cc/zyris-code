@@ -1012,6 +1012,25 @@ impl Fill<'_> {
 }
 
 /// Splits by word without dropping spaces — dropping them glues sentences together.
+/// **Whether a line may break on either side of this cluster** — only in the scripts written
+/// without spaces between words: Chinese characters, kana, their punctuation and fullwidth forms.
+///
+/// **Hangul is not one of them** (user decision, 2026-12-05: break by word in every language).
+/// Every wide cluster used to count, so Korean broke inside a word — `한글입` / `니다` — where it
+/// has a space to break at like English does.
+pub fn breaks_anywhere(g: &str) -> bool {
+    g.chars().next().is_some_and(|c| {
+        matches!(c as u32,
+            0x3000..=0x303F // CJK symbols and punctuation
+            | 0x3040..=0x30FF // hiragana, katakana
+            | 0x3400..=0x4DBF // CJK extension A
+            | 0x4E00..=0x9FFF // CJK unified ideographs
+            | 0xF900..=0xFAFF // CJK compatibility ideographs
+            | 0xFF00..=0xFFEF // fullwidth forms
+            | 0x20000..=0x3FFFF) // CJK extensions B and on
+    })
+}
+
 fn split_keeping_spaces(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -1022,12 +1041,14 @@ fn split_keeping_spaces(s: &str) -> Vec<String> {
                 out.push(std::mem::take(&mut cur));
             }
             out.push(" ".to_string());
-        } else {
-            cur.push_str(g);
-            // Fullwidth has no word boundaries — it must be cut per character to stay within width.
-            if g.len() > 1 && display_width(&cur) >= 2 {
+        } else if breaks_anywhere(g) {
+            // A script written without spaces is a word per character.
+            if !cur.is_empty() {
                 out.push(std::mem::take(&mut cur));
             }
+            out.push(g.to_string());
+        } else {
+            cur.push_str(g);
         }
     }
     if !cur.is_empty() {
@@ -1555,6 +1576,20 @@ mod tests {
         assert_eq!(split_glued_rows("```\n| grep x || true\n```"), None);
         // Outside a fence both still do their job.
         assert!(split_glued_rows("```\n```\n| a || b |").is_some());
+    }
+
+    /// **A line breaks between words in every language** (user decision, 2026-12-05): Korean
+    /// and English alike, never inside a word that fits a line of its own; Chinese, written with
+    /// no spaces, still breaks between characters.
+    #[test]
+    fn a_line_breaks_between_words_in_every_language() {
+        let text = |src: &str, w| {
+            render(src, w).iter().map(|l| l.to_string().trim_end().to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(text("이것은 한글입니다.", 13), ["이것은", "한글입니다."]);
+        assert_eq!(text("This is English.", 11), ["This is", "English."]);
+        assert_eq!(text("un café crème", 9), ["un café", "crème"]);
+        assert_eq!(text("这是中文句子", 8), ["这是中文", "句子"]);
     }
 
     /// **A project document, linked or named in code, is a link the app opens.**
