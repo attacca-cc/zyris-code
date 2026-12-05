@@ -408,12 +408,16 @@ fn the_copy_key_twice_does_not_end_the_app() {
     std::thread::sleep(Duration::from_millis(300));
     app.send(b"\x1b[99;6u");
     assert!(app.type_and_see("kitty"), "Ctrl+Shift+C twice ended the app:\n{}", app.text());
-    // A drag along the bottom row, then the legacy byte twice: a copy, then an armed quit.
+    // A drag along the bottom row, then the legacy byte twice: a copy each time, since a copy keeps
+    // the highlight (2026-12-05). Esc lets it go, so the typing below is drawn on its own.
     app.send(b"\x1b[<0;2;30M\x1b[<32;12;30M\x1b[<0;12;30m");
     std::thread::sleep(Duration::from_millis(300));
     app.send(b"\x03");
     std::thread::sleep(Duration::from_millis(300));
     app.send(b"\x03");
+    std::thread::sleep(Duration::from_millis(300));
+    app.send(b"\x1b");
+    std::thread::sleep(Duration::from_millis(300));
     assert!(app.type_and_see("legacy"), "copying a selection ended the app:\n{}", app.text());
 }
 

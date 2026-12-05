@@ -60,6 +60,7 @@ use crate::selection;
 
 pub fn draw(frame: &mut Frame, state: &mut State) {
     let full = frame.area();
+    TOP_OVERLAY.with(|o| o.set(None));
 
     // The sidebar, when there is one, is carved out of the conversation's rows below.
     let area = full;
@@ -254,7 +255,10 @@ pub fn draw(frame: &mut Frame, state: &mut State) {
     // text starts is a question about the row, and the answer decides which cells get colour.
     // Backgrounds do not reach this — `screen_rows` reads symbols — so nothing here sees the
     // colour that is about to be laid over it.
-    state.screen = screen_rows(frame.buffer_mut(), side);
+    // **A window laid over everything is where a drag stays** (user decision, 2026-12-05): what
+    // is behind it cannot be read, so neither colour nor copy reaches past it.
+    let over = TOP_OVERLAY.with(std::cell::Cell::get);
+    state.screen = screen_rows(frame.buffer_mut(), side, over);
 
     // **While the button is down, the anchor follows its line and the far end stays under the
     // pointer.** Which line is at the top is only settled by drawing, so this is where the anchor
@@ -306,8 +310,9 @@ pub fn draw(frame: &mut Frame, state: &mut State) {
         // same slot as the terminal's own, so the drag would highlight nothing.
         let reverse = state.caps.colours.reduced();
         for (y, from, to) in selection::row_spans(&drag, area.width, band, moved) {
-            let from = from.max(selection::start_of(&body, y as usize) as u16);
-            let to = to.min(sidebar_edge(side, y));
+            let Some((lo, hi)) = reach(side, over, area.width, y) else { continue };
+            let from = from.max(selection::start_of(&body, y as usize) as u16).max(lo);
+            let to = to.min(hi);
             for x in from..to {
                 let idx = y as usize * width + x as usize;
                 if let Some(cell) = cells.get_mut(idx) {
@@ -498,6 +503,20 @@ fn pull_link(state: &State, area: Rect) -> Option<crate::app::ScreenLink> {
     })
 }
 
+/// The columns a drag may reach on row `y`, `None` for a row it may not touch: inside the window
+/// laid over everything when one is up, otherwise everything left of the sidebar.
+fn reach(side: Option<Rect>, over: Option<Rect>, width: u16, y: u16) -> Option<(u16, u16)> {
+    match over {
+        Some(r) => (r.y..r.bottom()).contains(&y).then_some((r.x, r.right())),
+        None => Some((0, width.min(sidebar_edge(side, y)))),
+    }
+}
+
+thread_local! {
+    /// The inside of the last window `overlay` drew this frame — the topmost one.
+    static TOP_OVERLAY: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };
+}
+
 fn sidebar_edge(side: Option<Rect>, y: u16) -> u16 {
     match side {
         Some(r) if (r.y..r.bottom()).contains(&y) => r.x,
@@ -505,12 +524,19 @@ fn sidebar_edge(side: Option<Rect>, y: u16) -> u16 {
     }
 }
 
-fn screen_rows(buffer: &ratatui::buffer::Buffer, side: Option<Rect>) -> Vec<String> {
+fn screen_rows(
+    buffer: &ratatui::buffer::Buffer,
+    side: Option<Rect>,
+    over: Option<Rect>,
+) -> Vec<String> {
     let width = buffer.area.width as usize;
     let mut rows = vec![String::new(); buffer.area.height as usize];
     for (y, row) in rows.iter_mut().enumerate() {
-        let end = width.min(sidebar_edge(side, y as u16) as usize);
-        let cells = &buffer.content[y * width..y * width + end];
+        let Some((from, end)) = reach(side, over, buffer.area.width, y as u16) else { continue };
+        let (from, end) = (from as usize, (end as usize).min(width));
+        // Blanks up to where it may start, so the columns stay where they were drawn.
+        row.push_str(&" ".repeat(from));
+        let cells = &buffer.content[y * width + from..y * width + end.max(from)];
         let mut i = 0;
         while i < cells.len() {
             let sym = cells[i].symbol();
@@ -580,6 +606,7 @@ pub(crate) fn overlay(frame: &mut Frame, area: Rect, w: u16, h: u16, title: &str
         .title(Span::styled(format!(" {title} "), crate::theme::heading()));
     let inner = block.inner(box_area);
     frame.render_widget(block, box_area);
+    TOP_OVERLAY.with(|o| o.set(Some(inner)));
     inner
 }
 
@@ -624,6 +651,38 @@ mod tests {
         assert!(row(0).starts_with('┌') && row(0).ends_with('┐'), "{:?}", row(0));
         assert!(row(0).contains('…'), "{:?}", row(0));
         assert!(row(2).starts_with('└') && row(2).ends_with('┘'), "{:?}", row(2));
+    }
+
+    /// **A drag over a window laid on top stays inside it** (user decision, 2026-12-05): neither
+    /// the colour nor the copy reaches the conversation behind it.
+    #[test]
+    fn a_drag_over_a_window_stays_inside_it() {
+        let mut s = State::new();
+        for seq in 1..30 {
+            s.timeline.upsert(crate::event::Entry {
+                id: None,
+                seq,
+                kind: crate::event::EntryKind::Agent("behind ".repeat(20)),
+            });
+        }
+        s.panel = Some(crate::panel::document(
+            "doc",
+            "https://example.com/doc",
+            vec![ratatui::text::Line::from("inside the window")],
+        ));
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        term.draw(|f| draw(f, &mut s)).unwrap();
+        assert!(s.screen.iter().any(|r| r.contains("inside the window")), "{:#?}", s.screen);
+        assert!(s.screen.iter().all(|r| !r.contains("behind")), "{:#?}", s.screen);
+
+        crate::app::apply(&mut s, &crate::app::Action::Press(0, 0));
+        crate::app::apply(&mut s, &crate::app::Action::DragTo(99, 29));
+        term.draw(|f| draw(f, &mut s)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let washed = crate::theme::selection_bg();
+        assert_ne!(buf[(0, 15)].bg, washed, "the colour reached behind the window");
+        let copied = s.selection.clone().unwrap_or_default();
+        assert!(copied.contains("inside the window") && !copied.contains("behind"), "{copied:?}");
     }
 
     /// **The pull request's number is where a click opens it**, cell for cell as drawn.

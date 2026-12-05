@@ -1601,7 +1601,8 @@ pub fn on_key(state: &State, key: KeyEvent) -> Vec<Action> {
     // **Copy and paste come before every surface, as quitting does.** `Ctrl+Shift+C` is the
     // terminal's copy key and must never count towards a quit (issue #55). A terminal without the
     // kitty protocol sends it as the very byte `Ctrl+C` is, so `Ctrl+C` over a selection copies
-    // too — the highlight goes with it (`apply`), and the next press is the quit again.
+    // too — and keeps the highlight (`apply`), so pressing it again copies again rather than
+    // wiping the draft; Esc or any other key lets the highlight go.
     if ctrl && key.code == KeyCode::Char('c') && (shift || state.selection.is_some()) {
         return vec![Action::Copy];
     }
@@ -2215,6 +2216,9 @@ pub fn apply(state: &mut State, action: &Action) {
             | Action::Repaint
             | Action::ClearSelection
             | Action::Frame(_)
+            // **A copy keeps the highlight** (2026-12-05): Ctrl+C pressed again over it copies
+            // again, rather than wiping the draft the way Ctrl+C with nothing selected does.
+            | Action::Copy
     ) && (state.drag.is_some() || state.selection.is_some())
     {
         state.drag = None;
@@ -10267,8 +10271,7 @@ mod tests {
         assert_eq!(s.scroll.top, 87);
     }
 
-    /// **Ctrl+C over a selection copies, and the press after it is the quit again** — the copy
-    /// drops the highlight. A terminal without the kitty protocol sends `Ctrl+Shift+C` as this
+    /// **Ctrl+C over a selection copies, again and again, until the highlight goes.** A terminal without the kitty protocol sends `Ctrl+Shift+C` as this
     /// very key, which is how reaching for the terminal's copy closed the window (issue #55).
     #[test]
     fn ctrl_c_copies_a_selection_before_it_quits() {
@@ -10278,8 +10281,10 @@ mod tests {
         let c = key(KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert_eq!(on_key(&s, c), vec![Action::Copy]);
         apply(&mut s, &Action::Copy);
-        assert!(s.selection.is_none(), "the highlight outlived its copy");
         assert!(!s.quit_pending(), "a copy counted towards the quit");
+        // **The highlight stays**, so a second Ctrl+C copies again rather than wiping a draft.
+        assert_eq!(on_key(&s, c), vec![Action::Copy]);
+        apply(&mut s, &Action::ClearSelection);
         assert_eq!(on_key(&s, c), vec![Action::ArmQuit]);
     }
 

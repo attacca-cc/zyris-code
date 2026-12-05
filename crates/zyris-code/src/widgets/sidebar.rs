@@ -124,15 +124,14 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut State) {
                 for a in &state.sidebar.artifacts {
                     let name =
                         a.title.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or(&a.name);
-                    let shown = truncate_to(name, width.saturating_sub(2));
-                    links.push((lines.len(), 2 + display_width(&shown), a.id.clone()));
-                    lines.push(Line::from(vec![
-                        Span::styled("  ", Style::default()),
-                        Span::styled(
-                            shown,
-                            Style::default().fg(theme::accent()).add_modifier(Modifier::UNDERLINED),
-                        ),
-                    ]));
+                    // **Not indented**: one blank after the border, as every other row (user
+                    // decision, 2026-12-05).
+                    let shown = truncate_to(name, width);
+                    links.push((lines.len(), display_width(&shown), a.id.clone()));
+                    lines.push(Line::from(Span::styled(
+                        shown,
+                        Style::default().fg(theme::accent()).add_modifier(Modifier::UNDERLINED),
+                    )));
                 }
             }
         }
