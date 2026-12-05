@@ -1835,7 +1835,11 @@ impl Lang {
     }
     // ── Sidebar
     pub fn sending(self) -> &'static str {
-        self.pick("메시지를 보내는 중…", "Sending your message…")
+        self.pick("메시지 전송 중…", "Sending your message…")
+    }
+    /// The first message of a new conversation, while the conversation is being made.
+    pub fn preparing(self) -> &'static str {
+        self.pick("세션 준비 중…", "Preparing the session…")
     }
     pub fn subagent_chat(self) -> &'static str {
         self.pick("서브 에이전트의 대화", "The subagent's chat")
@@ -2490,7 +2494,7 @@ impl Lang {
     }
     /// A reasoning chip with no title and no words yet.
     pub fn thinking(self) -> &'static str {
-        self.pick("생각하는 중…", "Thinking…")
+        self.pick("추론 중…", "Thinking…")
     }
     /// The head of a stretch of working that is over. **Not the last title it carried** — that one
     /// described a step in the middle, and left standing it reads as still going.

@@ -300,34 +300,32 @@ fn an_agent_answer_has_no_band() {
     assert_ne!(cell_bg(&mut s, 60, 12, 3, 0), Some(zyris_code::theme::user_bg()));
 }
 
-/// **By default, the page background is not painted.** The terminal is left to use its own background.
-///
-/// If the app painted it, only the area outside the grid (window padding, leftover pixels the grid doesn't
-/// fit) would change colour, creating a stripe at the screen edge — a spot the app can't touch, so there is
-/// no way to fix it by painting. Using the background the person chose is better everywhere (`theme::page_bg`).
+/// **By default the theme's background is painted behind everything** (user decision,
+/// 2026-12-06): a terminal background as close to the sidebar's as Alacritty's left the column
+/// with nothing to set it apart (`theme::page_bg`).
 #[test]
-fn nothing_but_the_user_band_paints_a_background_by_default() {
+fn every_cell_has_a_background_by_default() {
+    if std::env::var_os("ZYRIS_CODE_BG").is_some() {
+        return;
+    }
     let mut s = State::new();
     said(&mut s, 1, EntryKind::Agent("안녕하세요".into()));
     let mut term = Terminal::new(TestBackend::new(60, 12)).unwrap();
     let frame = term.draw(|f| widgets::draw(f, &mut s)).unwrap();
     for cell in frame.buffer.content.iter() {
-        assert!(
-            cell.bg == Color::Reset || cell.bg == zyris_code::theme::user_bg(),
-            "터미널 배경을 덮었다: symbol={:?} bg={:?}",
-            cell.symbol(),
-            cell.bg
-        );
+        assert_ne!(cell.bg, Color::Reset, "a cell was left to the terminal: {:?}", cell.symbol());
     }
 }
 
-/// **It must be possible to turn it off.** Some remote terminals genuinely suffer from wide-char ghosting — that's
-/// what `$ZYRIS_CODE_BG` is for. The decision is pure, so we test without touching the environment variable.
+/// **It must be possible to turn it off, or to pick another colour** — that's what
+/// `$ZYRIS_CODE_BG` is for. The decision is pure, so we test without touching the environment variable.
 #[test]
 fn the_page_background_can_be_asked_for_by_name_or_by_hex() {
     use zyris_code::theme::page_bg_from;
-    assert_eq!(page_bg_from(None), None, "with none given, nothing is painted");
-    assert_eq!(page_bg_from(Some("")), None, "an empty value counts as not given");
+    let theme = Some(zyris_code::theme::bg());
+    assert_eq!(page_bg_from(None), theme, "with none given, the theme's is painted");
+    assert_eq!(page_bg_from(Some("")), theme, "an empty value counts as not given");
+    assert_eq!(page_bg_from(Some("off")), None);
     assert_eq!(page_bg_from(Some("zyris")), Some(zyris_code::theme::bg()));
     assert_eq!(page_bg_from(Some("#101820")), Some(Color::Rgb(0x10, 0x18, 0x20)));
     assert_eq!(page_bg_from(Some("none")), None, "turning it off can be stated explicitly too");
@@ -1182,17 +1180,18 @@ fn the_highlight_covers_only_the_selected_columns() {
 
     let y = oy;
     // Theme-independent on purpose: `the_light_theme_actually_changes_what_is_drawn` flips the
-    // global theme while this runs in parallel, so comparing against a live `selection_bg()`
-    // would race. The selection wash is never a default background and the untouched cells
-    // keep it, so checking Reset vs non-Reset is stable under any theme.
+    // global theme while this runs in parallel, so comparing against a live `selection_bg()` or
+    // `bg()` would race. The ground is read off the same frame instead — the row's last cell,
+    // which nothing is drawn in — and the wash is never the ground.
     let bg = |x: u16| buf[(x, y)].style().bg;
+    let ground = bg(59);
     // **The margin keeps its own colour.** The drag began at column 0, on the marker the screen
     // draws there, and the wash starts at the text instead — the same place the clipboard starts.
     // Dragging across a code block used to come back with the rule down its left on every line.
-    assert_eq!(bg(ox), Some(Color::Reset), "the margin was washed with the text");
-    assert_ne!(bg(ox + 2), Some(Color::Reset), "the first cell of the text must be washed");
-    assert_ne!(bg(ox + 3), Some(Color::Reset), "the last selected cell is washed too");
-    assert_eq!(bg(ox + 8), Some(Color::Reset), "an unselected cell must not be washed");
+    assert_eq!(bg(ox), ground, "the margin was washed with the text");
+    assert_ne!(bg(ox + 2), ground, "the first cell of the text must be washed");
+    assert_ne!(bg(ox + 3), ground, "the last selected cell is washed too");
+    assert_eq!(bg(ox + 8), ground, "an unselected cell must not be washed");
 }
 
 /// **A terminal without 24-bit colour is sent none**, and the drag stays visible without it.

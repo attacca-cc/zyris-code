@@ -288,7 +288,11 @@ fn affecting(item: &Item, folds: &Folds, running: bool) -> Affecting {
 /// in it, and the card then read "Done", folded and stopped breathing mid-turn.
 fn live_card(items: &[Item], running: bool) -> Option<i64> {
     let last =
-        items.iter().rev().find(|i| !matches!(i, Item::Subagent { .. } | Item::System { .. }));
+        // **The "sending" row is not a turn's last word**: drawn under the card, it made the card
+        // read `완료` while it was still working (2026-12-06 user report).
+        items.iter().rev().find(|i| {
+            !matches!(i, Item::Subagent { .. } | Item::System { .. } | Item::Pending { .. })
+        });
     match last {
         Some(Item::Work { seq, .. }) if running => Some(*seq),
         _ => None,
@@ -1653,6 +1657,14 @@ fn question_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The "sending" row under a card does not stop it being the live one.
+    #[test]
+    fn the_sending_row_leaves_the_card_above_it_live() {
+        let card = Item::Work { seq: 3, title: String::new(), stopped: false, parts: vec![] };
+        let items = [card, Item::Pending { seq: i64::MAX, text: "…".into() }];
+        assert_eq!(live_card(&items, true), Some(3));
+    }
     use crate::timeline::{Item, Step};
 
     fn plain(r: &Rendered) -> Vec<String> {

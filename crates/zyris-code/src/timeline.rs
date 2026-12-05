@@ -355,6 +355,15 @@ impl Timeline {
         }
     }
 
+    /// The turn is over: what streamed and never went durable, and the "sending" row, go.
+    pub fn end_turn(&mut self) {
+        if !self.live_reasoning.is_empty() || self.pending.is_some() {
+            self.live_reasoning.clear();
+            self.pending = None;
+            self.dirty = true;
+        }
+    }
+
     /// Whether that row is up.
     pub fn is_pending(&self) -> bool {
         self.pending.is_some()
@@ -375,7 +384,15 @@ impl Timeline {
         // The reasoning block that led here is over — its streamed copy must not carry over, or the
         // durable `thinking` event that follows would stand beside a chip saying the same thing.
         // **Both are ends of a block**: the subject changing, and the agent turning to speak.
-        if matches!(&entry.kind, EntryKind::WorkStart(_) | EntryKind::Agent(_)) {
+        //
+        // **So is a new `thinking` event**: attacca commits a round's reasoning as one at the round
+        // boundary, superseding what streamed (`persist_progress`). Kept, the streamed copy stood
+        // beside it as a second chip, and the next round's deltas ran on after it (2026-12-06 user
+        // report). Only a new one: the same event comes back later with its title filled in, and
+        // by then the next round may be streaming.
+        let new_thought = matches!(entry.kind, EntryKind::Thinking { .. })
+            && !self.entries.contains_key(&entry.seq);
+        if new_thought || matches!(&entry.kind, EntryKind::WorkStart(_) | EntryKind::Agent(_)) {
             self.live_reasoning.clear();
         }
         // **The server's copy takes over from the echo.** Both carry the same words, so leaving
@@ -1749,6 +1766,35 @@ mod tests {
 
     /// **A streaming snippet closes the card exactly as its durable twin will.** Placed inside, the
     /// answer would jump out of the reasoning the moment the durable event landed.
+    #[test]
+    fn a_round_s_thinking_takes_over_from_its_streamed_copy() {
+        let mut t = Timeline::default();
+        let think = |seq, title: Option<&str>| Entry {
+            id: Some(format!("e{seq}").into()),
+            seq,
+            kind: EntryKind::Thinking { title: title.map(str::to_string), text: "first".into() },
+        };
+        t.push_delta(ZDeltaKind::Reasoning, "first");
+        t.upsert(think(2, None));
+        let chips = |t: &mut Timeline| {
+            t.items()
+                .iter()
+                .map(|i| match i {
+                    Item::Work { parts, .. } => {
+                        parts.iter().filter(|p| matches!(p, Part::Think(_))).count()
+                    }
+                    _ => 0,
+                })
+                .sum::<usize>()
+        };
+        assert_eq!(chips(&mut t), 1, "the streamed copy stood beside its durable twin");
+        // The next round streams; the first one's title arriving must not wipe it.
+        t.push_delta(ZDeltaKind::Reasoning, "second");
+        t.upsert(think(2, Some("Reading")));
+        assert_eq!(chips(&mut t), 2);
+        assert!(format!("{:?}", t.items()).contains("second"));
+    }
+
     #[test]
     fn live_text_closes_the_card_just_as_its_durable_twin_will() {
         let mut t = Timeline::new();

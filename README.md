@@ -354,7 +354,7 @@ Messages typed while a turn is running are queued and sent in order when it ends
 | `ZYRIS_NODE_NAME` | the working directory's name | The node name this window asks for; Attacca adds `-2` while another window of this credential holds it |
 | `ZYRIS_PROFILE` | `zyris-code` | Credential file within that directory, so one machine can hold several identities |
 | `ZYRIS_CONFIG_DIR` | `<config>/zyris-code` | Directory the credential lives in. Set it and it wins outright |
-| `ZYRIS_CODE_BG` | — | Paint a page background (`zyris`, or `#rrggbb`). Off by default so the terminal's own background shows; turn it on if wide characters leave smears over SSH |
+| `ZYRIS_CODE_BG` | `zyris` | The page background: the theme's own (`zyris`), a colour (`#rrggbb`), or `off` for the terminal's. The window's padding keeps the terminal's colour either way |
 | `ZYRIS_CREDENTIAL` / `ZYRIS_CREDENTIAL_FILE` | — | Dial with a `zc_` credential issued in Attacca (or a file holding one) instead of enrolling |
 | `ZYRIS_CODE_LOG` | `/tmp/zyris-code.log` | Log file. Logs never go to the terminal — they would land in the middle of the UI. Every window appends to it, each line starting with `[pid]`, so read one window with `grep -F '[<pid>] '` rather than the whole file; it is emptied at start once past 10 MB |
 | `ZYRIS_CODE_EXEC_MAX_SECS` | `1800` | Longest a `terminal.exec` command may run before this node kills it — and, because the two must agree, the wait it asks callers for. `0` lifts the ceiling, and then only the agent's own `timeout_ms` bounds a command |
