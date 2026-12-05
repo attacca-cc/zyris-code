@@ -4441,7 +4441,12 @@ pub fn probe_kitty_keyboard() -> (bool, String) {
         use std::os::fd::AsRawFd;
 
         let mut out = io::stdout();
-        if write!(out, "\x1b]11;?\x1b\\\x1b[?u\x1b[c").is_err() || out.flush().is_err() {
+        // Between the kitty question and the device attributes: one Ambiguous character at the
+        // top left, where the cursor ends up (`term::ambiguous_wide_from_reply`), and the cell
+        // blanked again before the first frame.
+        if write!(out, "\x1b]11;?\x1b\\\x1b[?u\x1b[H\u{2500}\x1b[6n\x1b[H \x1b[H\x1b[c").is_err()
+            || out.flush().is_err()
+        {
             return (false, String::new());
         }
 
@@ -4469,6 +4474,9 @@ pub fn probe_kitty_keyboard() -> (bool, String) {
             }
         }
         crate::theme::answered(crate::theme::background_from_reply(&resp));
+        crate::term::measured_ambiguous_wide(
+            crate::term::ambiguous_wide_from_reply(&resp).unwrap_or(false),
+        );
         // Silence reads as "no": a terminal with the protocol would have replied to the question.
         (kitty_verdict(&resp) == KittyVerdict::Supported, typed_ahead(&resp))
     }
