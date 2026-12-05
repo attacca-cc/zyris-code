@@ -1834,6 +1834,9 @@ impl Lang {
         }
     }
     // ── Sidebar
+    pub fn sending(self) -> &'static str {
+        self.pick("메시지를 보내는 중…", "Sending your message…")
+    }
     pub fn subagent_chat(self) -> &'static str {
         self.pick("서브 에이전트의 대화", "The subagent's chat")
     }

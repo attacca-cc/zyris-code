@@ -803,6 +803,17 @@ fn make(item: &Item, width: u16, folds: &Folds, turn: Turn, lang: crate::lang::L
             links.extend(std::iter::repeat_with(Vec::new).take(n));
             body.extend(bodies);
         }
+        // **A message on its way**, until anything of its turn comes back: the dot breathes, the
+        // way a running card's head does.
+        Item::Pending { text, .. } => {
+            breathing.push((out.len(), 0));
+            out.push(Line::from(vec![
+                Span::styled("● ", Style::default().fg(theme::accent())),
+                Span::styled(text.clone(), theme::muted()),
+            ]));
+            links.push(Vec::new());
+            body.push(2);
+        }
         // What the app said. It's a third voice that is neither person nor agent, so it gets its own marker.
         Item::System { text, .. } => {
             let rendered = markdown::render_rich(text, body_width(width));

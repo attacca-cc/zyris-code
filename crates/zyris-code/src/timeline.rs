@@ -141,6 +141,12 @@ pub enum Item {
         /// Its chat's id; empty from a server that sent none.
         child: String,
     },
+    /// A message on its way: sent, and nothing of its turn back yet (user decision, 2026-12-05:
+    /// "메시지를 보내는 중…" until the agent is seen thinking). Always last.
+    Pending {
+        seq: i64,
+        text: String,
+    },
     /// What the agent asked. It stands **outside**, not inside the work card — it's something to answer.
     Question {
         seq: i64,
@@ -189,7 +195,8 @@ impl Item {
             | Item::Subagent { seq, .. }
             | Item::System { seq, .. }
             | Item::Report { seq, .. }
-            | Item::Question { seq, .. } => *seq,
+            | Item::Question { seq, .. }
+            | Item::Pending { seq, .. } => *seq,
         }
     }
 }
@@ -226,6 +233,9 @@ pub struct Timeline {
     /// turn and one that ran its course end the same way on the wire, so the one fact that tells
     /// them apart lives here until `items` stamps it onto the card (`mark_stopped`).
     stopped: Option<i64>,
+    /// "Sending your message…", while a message is out and nothing of its turn has come back
+    /// (`State::start_sending`). Drawn last, under the message.
+    pending: Option<String>,
 }
 
 /// A snippet of answer text that streamed in.
@@ -337,6 +347,19 @@ impl Timeline {
     /// **The card that was open is the last one.** A turn's working gathers into one card
     /// (`merge_adjacent_cards`) and the live one is at the end (`rows::live_card`), so the last
     /// card is the stretch the stop landed on.
+    /// Puts up or takes down the row that says a message is on its way (`Item::Pending`).
+    pub fn set_pending(&mut self, text: Option<String>) {
+        if self.pending != text {
+            self.pending = text;
+            self.dirty = true;
+        }
+    }
+
+    /// Whether that row is up.
+    pub fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub fn mark_stopped(&mut self) {
         let card = self.items().iter().rev().find_map(|item| match item {
             Item::Work { seq, .. } => Some(*seq),
@@ -428,6 +451,9 @@ impl Timeline {
     pub fn items(&mut self) -> &[Item] {
         if self.dirty {
             self.cache = self.build();
+            if let Some(text) = &self.pending {
+                self.cache.push(Item::Pending { seq: i64::MAX, text: text.clone() });
+            }
             // **The stop is laid on here, and only here.** A card is opened in several places
             // inside the build, and one added later must not be able to forget the mark — see
             // `mark_stopped` for what it means.

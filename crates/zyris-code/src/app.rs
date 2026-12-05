@@ -1100,7 +1100,15 @@ impl State {
             return;
         }
         self.timeline.echo(text.as_str());
+        self.start_sending();
         self.outbox = Some(text);
+    }
+
+    /// **A message is out and nothing of its turn has come back**: say so under it (user decision,
+    /// 2026-12-05). Taken down by the first thing of the turn that is not the message itself
+    /// (`Frame::Event`), a send that failed (`unsend`), or leaving the conversation.
+    pub fn start_sending(&mut self) {
+        self.timeline.set_pending(Some(self.lang.sending().to_string()));
     }
 
     /// A message that did not go out. **It comes back into the draft and its echo comes off the
@@ -1109,6 +1117,7 @@ impl State {
     /// The draft may have been started again while the send was out; it is kept, after the text
     /// that came back, rather than overwritten.
     pub fn unsend(&mut self, text: &str, why: String) {
+        self.timeline.set_pending(None);
         self.timeline.take_back(text);
         self.give_back(text);
         self.set_error(why);
@@ -3139,6 +3148,11 @@ fn apply_frame(state: &mut State, frame: &Frame) {
             if let (Some(change), Some(entry)) = (todo, entry) {
                 state.todos.note(entry.seq, change.clone());
             }
+            // **The turn has answered**: anything but the message itself coming back means the
+            // agent has it.
+            if entry.as_ref().is_some_and(|e| !matches!(e.kind, crate::event::EntryKind::User(_))) {
+                state.timeline.set_pending(None);
+            }
             // **The plan panel opens the same way the question panel does, and closes the same way.**
             // History comes through here too, so opening a thread reopens the plan it is waiting on —
             // a plan submitted while nobody was watching is otherwise unapprovable, there being no
@@ -4041,7 +4055,7 @@ fn draws_immediately(actions: &[Action]) -> bool {
 /// terminal. That is what "it flickers while I type with the agent working" was (2026-09-15). The
 /// frame is asked for when the breath steps instead — see `transcript::BREATH_STEPS`.
 fn tick_draws_for_the_breath(state: &State, last_step: u64) -> bool {
-    (state.running || state.subagent_running)
+    (state.running || state.subagent_running || state.timeline.is_pending())
         && crate::widgets::transcript::breath_step(state.breath_ms()) != last_step
 }
 
@@ -8050,6 +8064,7 @@ async fn flush_queue(
                 // echo left behind by a message that was pulled back would be a line nobody
                 // ever sent. The same rule `remember_sent` follows on the next line.
                 state.timeline.echo(text.as_str());
+                state.start_sending();
                 state.remember_sent(&text);
             }
             Err(e) => {
@@ -10344,6 +10359,35 @@ mod tests {
         assert_eq!(on_key(&s, c), vec![Action::Copy]);
         apply(&mut s, &Action::ClearSelection);
         assert_eq!(on_key(&s, c), vec![Action::ArmQuit]);
+    }
+
+    /// **A message on its way says so under it until its turn answers** (user decision,
+    /// 2026-12-05): the server's copy of the message is not an answer, the agent thinking is; a
+    /// send that failed takes it down too.
+    #[test]
+    fn a_message_on_its_way_says_so_until_its_turn_answers() {
+        let mut s = state();
+        s.connected = true;
+        apply(&mut s, &Action::Submit("hello".into()));
+        let pending = |s: &mut State| {
+            s.timeline.items().iter().any(|i| matches!(i, crate::timeline::Item::Pending { .. }))
+        };
+        assert!(pending(&mut s), "{:?}", s.timeline.items());
+        let event = |seq, kind| Frame::Event {
+            cursor: seq,
+            entry: Some(crate::event::Entry { id: None, seq, kind }),
+            todo: None,
+            plan: None,
+        };
+        apply(&mut s, &Action::Frame(event(1, crate::event::EntryKind::User("hello".into()))));
+        assert!(pending(&mut s), "the message's own copy is not an answer");
+        let thinking = crate::event::EntryKind::Thinking { title: None, text: "hm".into() };
+        apply(&mut s, &Action::Frame(event(2, thinking)));
+        assert!(!pending(&mut s));
+
+        apply(&mut s, &Action::Submit("again".into()));
+        s.unsend("again", "down".into());
+        assert!(!pending(&mut s), "a failed send left it up");
     }
 
     /// **A highlight on screen means Ctrl+C copies, even when the words under it were lost**
