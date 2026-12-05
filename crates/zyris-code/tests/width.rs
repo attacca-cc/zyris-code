@@ -54,6 +54,15 @@ const KEPT: &[(char, &str)] = &[
     ('┼', "likewise"),
     ('┊', "likewise"),
     ('▌', "the user's bar: the narrow half-block is the other side, which reads as shifted"),
+    // An artifact's chart drawn as bars (`artifact::chart_text`): no narrow block exists, and the
+    // opt-in narrow mode (`term::narrow_stand_in`) turns each into `#` or `|` on a CJK terminal.
+    ('█', "a chart's bar: no narrow full block exists"),
+    ('▉', "its part-cell ends, likewise"),
+    ('▊', "likewise"),
+    ('▋', "likewise"),
+    ('▍', "likewise"),
+    ('▎', "likewise"),
+    ('▏', "likewise"),
     // `⋯` is narrow but poorly covered by monospace fonts, and `...` costs two more columns in
     // exactly the places that ran out of room to begin with.
     ('…', "the truncation mark, where a column is what there was not enough of"),

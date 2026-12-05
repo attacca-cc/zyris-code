@@ -3255,7 +3255,7 @@ fn apply_frame(state: &mut State, frame: &Frame) {
         Frame::Sidebar(fetched) => state.sidebar.take((**fetched).clone()),
         Frame::Document(doc) => {
             let (title, link, markdown) = &**doc;
-            let body = crate::markdown::render(markdown, DOCUMENT_WIDTH);
+            let body = crate::markdown::render_spaced(markdown, DOCUMENT_WIDTH);
             state.panel = Some(crate::panel::document(title, link, body));
         }
         Frame::Poll { usage, title } => {

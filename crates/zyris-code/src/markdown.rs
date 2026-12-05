@@ -147,6 +147,17 @@ struct Piece {
 }
 
 pub fn render_rich(src: &str, width: u16) -> Rendered {
+    render_with(src, width, false)
+}
+
+/// For a document read on its own (an artifact's panel): **a blank line between top-level blocks**
+/// — paragraphs, headings, tables, code, lists, quotes. A conversation stays packed; a report set
+/// solid read as one wall of text (user report, 2026-12-05).
+pub fn render_spaced(src: &str, width: u16) -> Vec<Line<'static>> {
+    render_with(src, width, true).lines
+}
+
+fn render_with(src: &str, width: u16, spaced: bool) -> Rendered {
     let owned;
     let src = match optimistic_table(src) {
         Some(fixed) => {
@@ -207,6 +218,25 @@ pub fn render_rich(src: &str, width: u16) -> Rendered {
     // Merged, because the parser hands a run of text over in pieces wherever a `_` or `*` might
     // have opened emphasis — and an address cut there is not an address (`bare_urls`).
     for event in pulldown_cmark::TextMergeStream::new(parser) {
+        let block = matches!(
+            event,
+            Event::Start(
+                Tag::Paragraph
+                    | Tag::Heading { .. }
+                    | Tag::Table(_)
+                    | Tag::CodeBlock(_)
+                    | Tag::BlockQuote(_)
+                    | Tag::List(_)
+            ) | Event::Rule
+        );
+        if spaced && block && lists.is_empty() && quote == 0 && table.is_none() {
+            flush_at!("", false);
+            if out.last().is_some_and(|l| l.width() > 0) {
+                out.push(Line::default());
+                out_links.push(Vec::new());
+                out_prefix.push(0);
+            }
+        }
         match event {
             Event::Start(Tag::Heading { .. }) => {
                 styles.push(style);
@@ -1495,6 +1525,23 @@ mod tests {
         assert_eq!(split_glued_rows("```\n| grep x || true\n```"), None);
         // Outside a fence both still do their job.
         assert!(split_glued_rows("```\n```\n| a || b |").is_some());
+    }
+
+    /// **A document has a blank line between its blocks; a conversation stays packed.**
+    #[test]
+    fn a_document_has_a_blank_line_between_blocks() {
+        let src = "# Title\none\n\n| a |\n|---|\n| 1 |\n\n- x\n- y\n\nend\n";
+        let text = |lines: Vec<Line>| lines.iter().map(Line::to_string).collect::<Vec<_>>();
+        let spaced = text(render_spaced(src, 40));
+        let at = |w: &str| spaced.iter().position(|l| l.contains(w)).unwrap();
+        for (above, below) in [("Title", "one"), ("one", "┌"), ("└", "x"), ("y", "end")] {
+            assert_eq!(spaced[at(below) - 1], "", "no blank above {below:?}: {spaced:#?}");
+            assert!(at(above) < at(below));
+        }
+        assert_eq!(at("y"), at("x") + 1, "a list stays packed inside: {spaced:#?}");
+        assert!(!spaced[0].is_empty() && !spaced.last().unwrap().is_empty(), "{spaced:#?}");
+        let packed = text(render(src, 40));
+        assert!(!packed.iter().any(String::is_empty), "{packed:#?}");
     }
 
     #[test]
