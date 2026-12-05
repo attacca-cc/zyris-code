@@ -1088,7 +1088,7 @@ mod tests {
             vec![("s1".into(), "지난 대화".into(), ThreadStatus::Unknown)],
             crate::lang::Lang::Ko,
         );
-        assert_eq!(s.rows[0].label, "＋ 새 쓰레드");
+        assert_eq!(s.rows[0].label, "＋ 새 채팅");
         assert!(s.rows[0].enabled, "a thread can be created");
         assert_eq!(s.cursor, 0);
         assert_eq!(s.pick(), Some(Pick::NewSession { project_id: "p1".into() }));

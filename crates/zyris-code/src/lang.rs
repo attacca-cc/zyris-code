@@ -438,15 +438,15 @@ impl Lang {
 
     // ── Lists (picker)
     pub fn new_thread(self) -> &'static str {
-        self.pick("＋ 새 쓰레드", "+ New thread")
+        self.pick("＋ 새 채팅", "+ New chat")
     }
     pub fn projects(self) -> &'static str {
         self.pick("프로젝트", "Projects")
     }
     pub fn threads_in(self, project: &str) -> String {
         match self {
-            Lang::Ko => format!("쓰레드  ∙  {project}"),
-            Lang::En => format!("Threads  ∙  {project}"),
+            Lang::Ko => format!("채팅  ∙  {project}"),
+            Lang::En => format!("Chats  ∙  {project}"),
         }
     }
     pub fn agents(self) -> &'static str {
@@ -2567,8 +2567,8 @@ impl Lang {
     /// as the key being broken, which is worse than saying it cannot be done.
     pub fn threads_stay(self) -> &'static str {
         self.pick(
-            "쓰레드는 아직 지울 수 없습니다. 서버에 지우는 길이 없습니다",
-            "Threads can't be deleted yet: the server offers no way to",
+            "채팅은 아직 지울 수 없습니다. 서버에 지우는 길이 없습니다",
+            "Chats can't be deleted yet: the server offers no way to",
         )
     }
     /// Del on the "new" row, or on a list where nothing can go.
@@ -2661,8 +2661,8 @@ impl Lang {
     }
     pub fn thread_list_error(self, e: &str) -> String {
         match self {
-            Lang::Ko => format!("thread 목록을 읽지 못했습니다: {e}"),
-            Lang::En => format!("Couldn't read the thread list: {e}"),
+            Lang::Ko => format!("채팅 목록을 읽지 못했습니다: {e}"),
+            Lang::En => format!("Couldn't read the chat list: {e}"),
         }
     }
     pub fn history_error(self, e: &str) -> String {
@@ -3058,8 +3058,8 @@ mod tests {
     /// In Korean, thread is **sseuredeu**. Keeping the English word would make it stick out in the list.
     #[test]
     fn thread_reads_as_sseurede_in_korean() {
-        assert!(Lang::Ko.new_thread().contains("쓰레드"), "{}", Lang::Ko.new_thread());
-        assert!(Lang::Ko.threads_in("proj").contains("쓰레드"));
+        assert!(Lang::Ko.new_thread().contains("채팅"), "{}", Lang::Ko.new_thread());
+        assert!(Lang::Ko.threads_in("proj").contains("채팅"));
     }
 
     /// The sentences that carry a count or a cause are translated too, whatever they carry.

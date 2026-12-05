@@ -341,7 +341,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "/agent",
         aliases: &[],
-        note_ko: "에이전트를 고릅니다. 다음 메시지에서 새 쓰레드가 열립니다",
+        note_ko: "에이전트를 고릅니다. 다음 메시지에서 새 채팅이 열립니다",
         note_en: "Pick an agent. A new thread opens with your next message",
     },
     CommandSpec {
@@ -365,7 +365,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "/rules",
         aliases: &["claude", "agents"],
-        note_ko: "이 쓰레드에 실린 CLAUDE.md∙AGENTS.md",
+        note_ko: "이 채팅에 실린 CLAUDE.md∙AGENTS.md",
         note_en: "The CLAUDE.md and AGENTS.md loaded into this thread",
     },
     CommandSpec {
@@ -425,7 +425,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "/clear",
         aliases: &[],
-        note_ko: "화면의 대화를 지웁니다 (쓰레드는 그대로입니다)",
+        note_ko: "화면의 대화를 지웁니다 (채팅은 그대로입니다)",
         note_en: "Clear the screen (the thread itself is untouched)",
     },
     CommandSpec {
@@ -491,7 +491,7 @@ pub fn keys(lang: crate::lang::Lang) -> Vec<(&'static str, &'static str)> {
                 "Shift+Enter ∙ Alt+Enter",
                 "줄바꿈 (Shift+Enter는 키티 키보드 프로토콜 지원 터미널에서만)",
             ),
-            ("←", "프로젝트∙쓰레드 목록 (입력란이 비었을 때)"),
+            ("←", "프로젝트∙채팅 목록 (입력란이 비었을 때)"),
             ("Del", "목록에서 프로젝트 지우기 ‒ 먼저 물어봅니다"),
             ("@", "파일 목록 ‒ 골라서 경로를 넣습니다"),
             ("↑ ↓", "여러 줄 초안에서는 줄 이동, 비었을 때는 보낸 말 되살리기"),
