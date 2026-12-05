@@ -57,12 +57,19 @@ pub fn extract(rows: &[String], body: &[u16], drag: &Drag) -> String {
     // is what selecting whole lines looks like — used to take the markers with it.
     let from = |row: usize, at: usize| at.max(start_of(body, row));
 
+    // A boxed row ends where its text does (`BOXED`).
+    let end = |row: usize, at: usize| match boxed(body, row) {
+        true => at.min(text_end(&rows[row])),
+        false => at,
+    };
+    let furniture = |row: usize| is_code_fence(&rows[row]) || (boxed(body, row) && all_wall(&rows[row]));
+
     if r0 == r1 {
-        if is_code_fence(&rows[r0]) {
+        if furniture(r0) {
             return String::new();
         }
         let (a, b) = (c0.min(c1), c0.max(c1) + 1);
-        return slice_cols(&rows[r0], from(r0, a), b);
+        return slice_cols(&rows[r0], from(r0, a), end(r0, b));
     }
 
     // **A fence is not a line of the text, so it does not leave one behind.** Dropping it rather
@@ -74,11 +81,11 @@ pub fn extract(rows: &[String], body: &[u16], drag: &Drag) -> String {
     let mut out = String::new();
     let mut first = true;
     for (i, row) in rows.iter().enumerate().take(r1 + 1).skip(r0) {
-        if is_code_fence(row) {
+        if furniture(i) {
             continue;
         }
         let a = if i == r0 { from(r0, c0) } else { start_of(body, i) };
-        let b = if i == r1 { c1 + 1 } else { usize::MAX };
+        let b = end(i, if i == r1 { c1 + 1 } else { usize::MAX });
         // The row a joined one continues keeps its trailing spaces: they are text, not padding.
         let keep_tail = i < r1 && joined(body, i + 1);
         let piece = slice_cols_keeping(row, a, b, keep_tail);
@@ -104,9 +111,33 @@ pub fn joined(body: &[u16], row: usize) -> bool {
     body.get(row).is_some_and(|b| b & JOINED != 0)
 }
 
+/// **This row is inside a box the screen drew** — an opened tool row (`rows::tool_row`). Its right
+/// wall is furniture as much as its left margin is, and a row that is all wall (the bottom edge)
+/// is not a line of text: a copy leaves both out, and the highlight stops where the text does.
+/// A bit of the column, like [`JOINED`].
+pub const BOXED: u16 = 0x4000;
+
+/// Whether row `row` is inside a drawn box (see [`BOXED`]).
+pub fn boxed(body: &[u16], row: usize) -> bool {
+    body.get(row).is_some_and(|b| b & BOXED != 0)
+}
+
 /// Where row `row`'s own text starts, from the layout's record — column zero when there is none.
 pub fn start_of(body: &[u16], row: usize) -> usize {
-    body.get(row).map_or(0, |b| b & !JOINED) as usize
+    body.get(row).map_or(0, |b| b & !(JOINED | BOXED)) as usize
+}
+
+/// The characters a box is drawn with — what is left of a boxed row past its text.
+const WALL: [char; 7] = [' ', '│', '─', '┐', '┤', '┘', '└'];
+
+/// The column a boxed row's text ends at: the run of wall and padding on its right is not text.
+pub fn text_end(row: &str) -> usize {
+    display_width(row.trim_end_matches(WALL))
+}
+
+/// A boxed row that is nothing but wall: the bottom edge.
+fn all_wall(row: &str) -> bool {
+    row.trim().chars().all(|c| WALL.contains(&c) || c == '┌' || c == '├')
 }
 
 /// Is this row the top or bottom edge the screen draws around a code block?
@@ -293,6 +324,24 @@ mod tests {
 
     /// **A row the layout split off the one above is copied back onto it**, space and all — a
     /// URL or a line of code wrapped only because the screen ran out is one line of text.
+    /// **A box's walls are not text**: a copy across an opened tool row takes the words inside and
+    /// leaves out the right wall and the bottom edge.
+    #[test]
+    fn a_copy_leaves_a_boxs_walls_out() {
+        let rows = vec![
+            "  ┌─ ● exec  ls ──────┐".to_string(),
+            "  │ total 3           │".to_string(),
+            "  │ a.txt             │".to_string(),
+            "  └───────────────────┘".to_string(),
+            "after".to_string(),
+        ];
+        let body = [7 | BOXED, 4 | BOXED, 4 | BOXED, 4 | BOXED, 0];
+        let all = Drag { from: (0, 0), to: (4, 80) };
+        assert_eq!(extract(&rows, &body, &all), "exec  ls\ntotal 3\na.txt\nafter");
+        assert_eq!(text_end(&rows[1]), 11);
+        assert_eq!(extract(&rows, &body, &Drag { from: (1, 0), to: (1, 80) }), "total 3");
+    }
+
     #[test]
     fn a_joined_row_is_copied_without_a_break() {
         let rows = vec!["│ let a = ".to_string(), "┊ 1;".to_string(), "│ next".to_string()];

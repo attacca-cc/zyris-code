@@ -312,7 +312,12 @@ pub fn draw(frame: &mut Frame, state: &mut State) {
         for (y, from, to) in selection::row_spans(&drag, area.width, band, moved) {
             let Some((lo, hi)) = reach(side, over, area.width, y) else { continue };
             let from = from.max(selection::start_of(&body, y as usize) as u16).max(lo);
-            let to = to.min(hi);
+            let mut to = to.min(hi);
+            // A box's right wall is not text, and the highlight says what a copy takes.
+            if selection::boxed(&body, y as usize) {
+                let row = state.screen.get(y as usize).map_or(0, |r| selection::text_end(r));
+                to = to.min(row as u16);
+            }
             for x in from..to {
                 let idx = y as usize * width + x as usize;
                 if let Some(cell) = cells.get_mut(idx) {
