@@ -81,6 +81,8 @@ pub fn draw(frame: &mut Frame, area: Rect, panel: &mut Panel, lang: crate::lang:
     let h = want_h.min(area.height.saturating_mul(4) / 5).max(3);
     let inner = super::overlay(frame, area, w, h, &panel.title);
     let inner = Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner };
+    // A drag stops at the text, not the blank inside each wall.
+    super::TOP_OVERLAY.with(|o| o.set(Some(inner)));
 
     let width = inner.width as usize;
     // The last rows are the hint; the button (when present) sits above it; everything above that

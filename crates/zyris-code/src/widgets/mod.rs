@@ -703,6 +703,18 @@ mod tests {
             .find(|r| r.contains(&long))
             .expect("the line is drawn");
         assert!(row.contains(&format!("│ {long} │")), "{row:?}");
+
+        // A drag reaches the text and not the blanks either side of it.
+        let y = (0..30).find(|&y| s.screen[y].contains(&long)).unwrap() as u16;
+        let x = row.find(&long).map(|b| row[..b].chars().count()).unwrap() as u16;
+        crate::app::apply(&mut s, &crate::app::Action::Press(0, y));
+        crate::app::apply(&mut s, &crate::app::Action::DragTo(99, y));
+        term.draw(|f| draw(f, &mut s)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let washed = crate::theme::selection_bg();
+        assert_eq!(buf[(x, y)].bg, washed, "the text is not highlighted");
+        assert_ne!(buf[(x - 1, y)].bg, washed, "the left blank is highlighted");
+        assert_ne!(buf[(x + 60, y)].bg, washed, "the right blank is highlighted");
     }
 
     /// **The pull request's number is where a click opens it**, cell for cell as drawn.
