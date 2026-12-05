@@ -423,6 +423,8 @@ pub struct State {
     /// (`widgets::draw`). Its dot blinks and its row breathes even after the turn that started it
     /// has ended, so the frames for that are owed while this is set.
     pub subagent_running: bool,
+    /// Whether the sidebar's todo list is open whole (`widgets::sidebar::TODOS_LINK`).
+    pub todos_open: bool,
     pub folds: Folds,
     pub input: Input,
     pub scroll: Scroll,
@@ -807,6 +809,7 @@ impl Default for State {
             timeline: Timeline::new(),
             todos: crate::todos::Todos::new(),
             subagent_running: false,
+            todos_open: false,
             folds: Folds::new(),
             input: Input::new(),
             scroll: Scroll::new(),
@@ -4312,6 +4315,10 @@ fn open_target(
 ) {
     if let Some(path) = url.strip_prefix(crate::markdown::DOC_SCHEME) {
         return open_doc(state, path, project, api, tx);
+    }
+    if url == crate::widgets::TODOS_LINK {
+        state.todos_open = !state.todos_open;
+        return;
     }
     if let Some(child) = url.strip_prefix(crate::widgets::SUBAGENT_LINK) {
         return open_subagent(state, child, api, tx);

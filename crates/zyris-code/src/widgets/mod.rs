@@ -38,6 +38,7 @@ mod sidebar;
 /// The scheme of an artifact row's link in the sidebar.
 pub use sidebar::SCHEME as ARTIFACT_LINK;
 pub use sidebar::SUBAGENT_SCHEME as SUBAGENT_LINK;
+pub use sidebar::TODOS_LINK;
 /// Public for the same reason as `activity` — `left_spans` is the pure seam tests read the
 /// bottom bar through.
 pub mod status;
@@ -401,7 +402,7 @@ fn inject_links(frame: &mut Frame, state: &State) -> Vec<crate::app::ScreenLink>
             let open = (state.caps.hyperlinks
                 && link.url.len() <= OSC8_URL_MAX
                 && crate::markdown::safe_url(&link.url).is_some())
-                .then(|| format!("\x1b]8;;{}\x1b\\", link.url));
+            .then(|| format!("\x1b]8;;{}\x1b\\", link.url));
             let mut col = link.start;
             let mut run_start = None;
             let mut run_end = 0;

@@ -30,6 +30,8 @@ const TODO_LINES: usize = 10;
 pub const SCHEME: &str = "artifact:";
 /// The scheme a subagent row's link uses: its chat, opened in a window (`app::open_target`).
 pub const SUBAGENT_SCHEME: &str = "subagent:";
+/// What a click on the todo list is: it opens the list whole, or closes it (`app::open_target`).
+pub const TODOS_LINK: &str = "todos:";
 
 /// Whether the column is drawn on a screen this wide, with this much to show.
 pub fn shown(state: &mut State, width: u16) -> bool {
@@ -131,7 +133,11 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut State) {
                     lang,
                     width,
                     TODO_LINES,
+                    state.todos_open,
                 ));
+                // **A click anywhere on the list opens it whole, or closes it** (user decision,
+                // 2026-12-05).
+                links.extend((0..lines.len()).map(|row| (row, width, TODOS_LINK.to_string())));
                 let (done, total) = state.todos.counts();
                 format!("{} {done}/{total}", lang.sidebar_todos())
             }
@@ -152,16 +158,15 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut State) {
         let h = (lines.len() as u16 + 2).min(room);
         let boxed = Rect { y, height: h, ..area };
         let border = Style::default().fg(theme::border_light());
-        let block = Block::default().borders(Borders::ALL).border_style(border).title(Line::from(
-            vec![
+        let block =
+            Block::default().borders(Borders::ALL).border_style(border).title(Line::from(vec![
                 Span::styled("─ ", border),
                 Span::styled(
                     title,
                     Style::default().fg(theme::text_heading()).add_modifier(Modifier::BOLD),
                 ),
                 Span::raw(" "),
-            ],
-        ));
+            ]));
         let inner = block.inner(boxed);
         frame.render_widget(block, boxed);
         let inner = Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner };
@@ -261,14 +266,25 @@ mod tests {
     fn the_todos_are_a_sidebar_section() {
         let mut s = with_subagent_and_artifact();
         use crate::todos::{Change, Status, Todo};
-        let todo = |id: &str, title: &str, status| Todo { id: id.into(), title: title.into(), status };
+        let todo =
+            |id: &str, title: &str, status| Todo { id: id.into(), title: title.into(), status };
         s.todos.note(
             1,
-            Change::All(vec![todo("1", "read the test", Status::Done), todo("2", "fix it", Status::Doing)]),
+            Change::All(vec![
+                todo("1", "read the test", Status::Done),
+                todo("2", "fix it", Status::Doing),
+            ]),
         );
         let rows = screen(&mut s, 120);
         assert!(rows.iter().any(|r| r.contains("┌─ Todos 1/2 ─")), "{rows:#?}");
         assert!(rows.iter().any(|r| r.contains("│ ● 2. fix it")), "{rows:#?}");
+        // Each of its rows is the click that opens the list whole.
+        let y = rows.iter().position(|r| r.contains("2. fix it")).unwrap() as u16;
+        assert!(
+            s.screen_links.iter().any(|l| l.row == y && l.url == TODOS_LINK),
+            "{:?}",
+            s.screen_links
+        );
     }
 
     /// The conversation stops a blank cell short of the border.

@@ -12,7 +12,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::lang::Lang;
-use crate::markdown::truncate_to;
+use crate::markdown::{display_width, truncate_to};
 use crate::theme;
 use crate::todos::{Status, Todo};
 
@@ -31,7 +31,20 @@ const PAD: &str = "";
 /// struck through at the top of a screenful pushes the one actually in hand off the edge.
 /// Reordering happens only then, and even then done tasks keep their relative order, so a finished
 /// list reads the same way it was written.
-pub fn lines(items: &[Todo], lang: Lang, width: usize, rows: usize) -> Vec<Line<'static>> {
+///
+/// **`open` shows every task whole** (user decision, 2026-12-05): no count, and a title too long
+/// for its row wraps, each line after the first hanging under the title rather than under the
+/// number. Closed, a title too long ends with `…`.
+pub fn lines(
+    items: &[Todo],
+    lang: Lang,
+    width: usize,
+    rows: usize,
+    open: bool,
+) -> Vec<Line<'static>> {
+    if open {
+        return items.iter().enumerate().flat_map(|(i, t)| whole(t, i + 1, width)).collect();
+    }
     if rows == 0 || items.is_empty() {
         return vec![];
     }
@@ -62,8 +75,28 @@ pub fn lines(items: &[Todo], lang: Lang, width: usize, rows: usize) -> Vec<Line<
     out
 }
 
-/// One task: `  ● 3. what it says`, the mark telling its state.
+/// One task: `● 3. what it says`, the mark telling its state, cut to one row.
 fn row(todo: &Todo, number: usize, width: usize) -> Line<'static> {
+    let (mark, head, title, style) = parts(todo, number);
+    let room = width.saturating_sub(PAD.len() + 2 + display_width(&head.content));
+    Line::from(vec![Span::raw(PAD), mark, head, Span::styled(truncate_to(&title, room), style)])
+}
+
+/// One task with all of its title, wrapped under where the title starts.
+fn whole(todo: &Todo, number: usize, width: usize) -> Vec<Line<'static>> {
+    let (mark, head, title, style) = parts(todo, number);
+    let hang = PAD.len() + 2 + display_width(&head.content);
+    let mut wrapped = crate::wrap::words(&title, width.saturating_sub(hang)).into_iter();
+    let first = wrapped.next().unwrap_or_default();
+    let mut out = vec![Line::from(vec![Span::raw(PAD), mark, head, Span::styled(first, style)])];
+    out.extend(
+        wrapped.map(|l| Line::from(vec![Span::raw(" ".repeat(hang)), Span::styled(l, style)])),
+    );
+    out
+}
+
+/// A task's mark, its number, its title on one line, and the title's style.
+fn parts(todo: &Todo, number: usize) -> (Span<'static>, Span<'static>, String, Style) {
     // **The title says it too, not only the dot** (2026-08-18 user request). A dot is two cells at
     // the far left of a row that can run the width of the screen; the eye reading down a plan is on
     // the words, and asking it to keep glancing back to the margin to find out which task is in
@@ -91,16 +124,14 @@ fn row(todo: &Todo, number: usize, width: usize) -> Line<'static> {
             Style::default().fg(theme::text_muted()).add_modifier(Modifier::CROSSED_OUT),
         ),
     };
-    let head = format!("{number}. ");
     // A title is one line here however it was written, so its own newlines are folded away.
     let title: String = todo.title.split_whitespace().collect::<Vec<_>>().join(" ");
-    let room = width.saturating_sub(PAD.len() + 2 + head.len());
-    Line::from(vec![
-        Span::raw(PAD),
+    (
         Span::styled(mark, Style::default().fg(dot)),
-        Span::styled(head, theme::muted()),
-        Span::styled(truncate_to(&title, room), title_style),
-    ])
+        Span::styled(format!("{number}. "), theme::muted()),
+        title,
+        title_style,
+    )
 }
 
 #[cfg(test)]
@@ -115,10 +146,28 @@ mod tests {
         line.spans.iter().map(|s| s.content.as_ref()).collect()
     }
 
+    /// **Opened, a long title is all there** (user decision, 2026-12-05), its later lines under
+    /// the title's first letter, not under the number.
+    #[test]
+    fn an_open_list_wraps_a_long_title_under_itself() {
+        let items =
+            vec![todo("todo_update_status로 pending → in_progress 전환 확인", Status::Pending)];
+        let text: Vec<String> =
+            lines(&items, Lang::Ko, 26, 10, true).iter().map(|l| l.to_string()).collect();
+        assert_eq!(
+            text,
+            ["○ 1. todo_update_status로", "     pending → in_progress", "     전환 확인"]
+        );
+        let closed: Vec<String> =
+            lines(&items, Lang::Ko, 24, 10, false).iter().map(|l| l.to_string()).collect();
+        assert_eq!(closed.len(), 1);
+        assert!(closed[0].ends_with('…'), "{closed:?}");
+    }
+
     #[test]
     fn every_task_is_numbered_and_says_only_its_title() {
         let items = [todo("첫 번째", Status::Done), todo("두 번째", Status::Doing)];
-        let out = lines(&items, Lang::Ko, 40, 5);
+        let out = lines(&items, Lang::Ko, 40, 5, false);
         assert_eq!(plain(&out[0]), "✓ 1. 첫 번째");
         assert_eq!(plain(&out[1]), "● 2. 두 번째");
     }
@@ -197,7 +246,7 @@ mod tests {
     fn a_plan_too_long_for_the_room_counts_what_is_hidden() {
         let items: Vec<Todo> =
             (1..=10).map(|i| todo(&format!("할 일 {i}"), Status::Pending)).collect();
-        let out = lines(&items, Lang::Ko, 40, 4);
+        let out = lines(&items, Lang::Ko, 40, 4, false);
         assert_eq!(out.len(), 4, "it must not exceed the rows it was given");
         assert_eq!(plain(&out[3]), "↓ 7개 더");
         assert!(plain(&out[2]).contains("할 일 3"), "{:?}", plain(&out[2]));
@@ -215,7 +264,7 @@ mod tests {
             todo("둘째", Status::Doing),
             todo("셋째", Status::Pending),
         ];
-        let fits = lines(&items, Lang::Ko, 40, 3);
+        let fits = lines(&items, Lang::Ko, 40, 3, false);
         assert_eq!(plain(&fits[0]), "✓ 1. 첫째");
         assert_eq!(plain(&fits[1]), "● 2. 둘째");
         assert_eq!(plain(&fits[2]), "○ 3. 셋째");
@@ -228,7 +277,7 @@ mod tests {
             todo("또 하나", Status::Pending),
             todo("마지막", Status::Pending),
         ];
-        let out = lines(&many, Lang::Ko, 40, 3);
+        let out = lines(&many, Lang::Ko, 40, 3, false);
         assert_eq!(out.len(), 3);
         assert!(plain(&out[0]).contains("진행 중"), "{:?}", plain(&out[0]));
         assert!(plain(&out[1]).contains("대기 중"), "{:?}", plain(&out[1]));
@@ -250,7 +299,7 @@ mod tests {
             todo("셋", Status::Done),
             todo("넷", Status::Done),
         ];
-        let out = lines(&items, Lang::Ko, 40, 3);
+        let out = lines(&items, Lang::Ko, 40, 3, false);
         let texts: Vec<String> = out.iter().map(plain).collect();
         // One doing task, then the earliest-finished of the done ones, then the overflow count.
         assert!(texts[0].contains("하나"), "{:?}", texts);
@@ -262,14 +311,14 @@ mod tests {
     fn a_list_that_fits_shows_every_task() {
         let items: Vec<Todo> =
             (1..=3).map(|i| todo(&format!("할 일 {i}"), Status::Pending)).collect();
-        assert_eq!(lines(&items, Lang::Ko, 40, 3).len(), 3);
+        assert_eq!(lines(&items, Lang::Ko, 40, 3, false).len(), 3);
     }
 
     /// A long title is cut, never wrapped — one task is one row, so the numbering stays readable.
     #[test]
     fn a_long_title_is_cut_inside_the_row() {
         let items = [todo(&"가".repeat(60), Status::Pending)];
-        let out = lines(&items, Lang::Ko, 30, 3);
+        let out = lines(&items, Lang::Ko, 30, 3, false);
         assert_eq!(out.len(), 1);
         assert!(crate::markdown::display_width(&plain(&out[0])) <= 30, "{:?}", plain(&out[0]));
         assert!(plain(&out[0]).ends_with('…'));
@@ -279,12 +328,12 @@ mod tests {
     #[test]
     fn a_title_with_newlines_stays_on_one_row() {
         let items = [todo("첫 줄\n둘째 줄", Status::Pending)];
-        assert_eq!(plain(&lines(&items, Lang::Ko, 40, 3)[0]), "○ 1. 첫 줄 둘째 줄");
+        assert_eq!(plain(&lines(&items, Lang::Ko, 40, 3, false)[0]), "○ 1. 첫 줄 둘째 줄");
     }
 
     #[test]
     fn a_folded_or_empty_list_takes_no_rows() {
-        assert!(lines(&[], Lang::Ko, 40, 5).is_empty());
-        assert!(lines(&[todo("하나", Status::Pending)], Lang::Ko, 40, 0).is_empty());
+        assert!(lines(&[], Lang::Ko, 40, 5, false).is_empty());
+        assert!(lines(&[todo("하나", Status::Pending)], Lang::Ko, 40, 0, false).is_empty());
     }
 }
