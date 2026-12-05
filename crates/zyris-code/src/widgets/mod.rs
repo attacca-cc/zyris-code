@@ -394,7 +394,10 @@ fn inject_links(frame: &mut Frame, state: &State) -> Vec<crate::app::ScreenLink>
             // each has to open its own link — so a very long one is not sent at all. A 2 KB signed
             // URL on a 40-cell link was 80 KB on every full repaint; left as underlined text, it
             // still opens on Ctrl+click through `open_url`.
-            let open = (state.caps.hyperlinks && link.url.len() <= OSC8_URL_MAX)
+            // Only a web address goes to the terminal; `doc:` is the app's to open.
+            let open = (state.caps.hyperlinks
+                && link.url.len() <= OSC8_URL_MAX
+                && crate::markdown::safe_url(&link.url).is_some())
                 .then(|| format!("\x1b]8;;{}\x1b\\", link.url));
             let mut col = link.start;
             let mut run_start = None;

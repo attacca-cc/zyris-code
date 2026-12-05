@@ -1834,6 +1834,12 @@ impl Lang {
         }
     }
     // ── Sidebar
+    pub fn doc_not_read(self, path: &str) -> String {
+        match self {
+            Lang::Ko => format!("프로젝트 문서를 읽지 못했습니다: {path}"),
+            Lang::En => format!("Could not read the project document: {path}"),
+        }
+    }
     pub fn artifact_fell_back(self, link: &str) -> String {
         match self {
             Lang::Ko => format!("파일을 받지 못해 웹 링크를 엽니다: {link}"),

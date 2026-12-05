@@ -76,7 +76,7 @@ pub const DEFAULT_AGENT: &str = "Main Agent";
 /// |---|---|
 /// | `me` | none |
 /// | `list_agents` | `agents:read` |
-/// | `list_projects` | `projects:read` |
+/// | `list_projects`·`docs_read` | `projects:read` |
 /// | `create_project` | `projects:write` |
 /// | `list_sessions`·`session_usage`·`session_history` | `sessions:read` |
 /// | `create_session_with`·`send_message`·`cancel_turn` | `sessions:write` |

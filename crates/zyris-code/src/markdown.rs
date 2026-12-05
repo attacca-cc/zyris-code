@@ -62,6 +62,25 @@ pub fn safe_url(url: &str) -> Option<&str> {
     matches!(scheme.as_str(), "http" | "https" | "mailto").then_some(url)
 }
 
+/// The scheme a link to a project document carries on screen (`doc:docs/journal/…md`). The app
+/// opens it itself (`app::open_target`); it never reaches the terminal or the OS.
+pub const DOC_SCHEME: &str = "doc:";
+
+/// A project document's path, if `text` names one: a relative `docs/…` path with no blank and no
+/// scheme, as an agent writes a journal or decision file it kept (`docs_append`). A leading `./`
+/// or `/` is let go.
+pub fn doc_path(text: &str) -> Option<&str> {
+    let t = text.trim();
+    let t = t.strip_prefix("./").or_else(|| t.strip_prefix('/')).unwrap_or(t);
+    let ok = t.starts_with("docs/")
+        && t.len() > "docs/".len()
+        && !t.ends_with('/')
+        && !t.contains(':')
+        && !t.contains("..")
+        && !t.chars().any(|c| c.is_whitespace() || c.is_control());
+    ok.then_some(t)
+}
+
 /// `text` cut at the bare `http://` and `https://` addresses in it: each piece, and the address
 /// when the piece is one.
 ///
@@ -350,9 +369,16 @@ fn render_with(src: &str, width: u16, spaced: bool) -> Rendered {
                 if let Some(tb) = &mut table {
                     tb.cell.push_str(&t);
                 } else {
+                    // **A project document named in code is a link to it too**: agents write
+                    // `docs/journal/….md` as code far more often than as a link.
+                    let doc = cur_link.is_none().then(|| doc_path(&t)).flatten();
+                    let style = Style::default().fg(theme::accent());
                     buf.push(Piece {
-                        span: Span::styled(t.to_string(), Style::default().fg(theme::accent())),
-                        url: cur_link.clone(),
+                        span: Span::styled(
+                            t.to_string(),
+                            if doc.is_some() { style.add_modifier(Modifier::UNDERLINED) } else { style },
+                        ),
+                        url: cur_link.clone().or_else(|| doc.map(|p| format!("{DOC_SCHEME}{p}"))),
                     });
                 }
             }
@@ -387,7 +413,11 @@ fn render_with(src: &str, width: u16, spaced: bool) -> Rendered {
             // A link. Its text renders styled (underlined) and **its URL rides along** so the
             // drawing side can wrap the cells in OSC 8 — that is what makes Ctrl+click open it.
             Event::Start(Tag::Link { dest_url, .. }) => {
-                cur_link = safe_url(&dest_url).map(str::to_string);
+                // **A link to a project document opens it** (2026-12-05): an agent links the
+                // journal entry it wrote, and that is a path, not a web address.
+                cur_link = safe_url(&dest_url)
+                    .map(str::to_string)
+                    .or_else(|| doc_path(&dest_url).map(|p| format!("{DOC_SCHEME}{p}")));
                 // Restored when the link ends, so a link inside a quote leaves the rest of the
                 // quote in the quote's colour.
                 styles.push(style);
@@ -1525,6 +1555,21 @@ mod tests {
         assert_eq!(split_glued_rows("```\n| grep x || true\n```"), None);
         // Outside a fence both still do their job.
         assert!(split_glued_rows("```\n```\n| a || b |").is_some());
+    }
+
+    /// **A project document, linked or named in code, is a link the app opens.**
+    #[test]
+    fn a_project_document_is_a_link() {
+        let links = |src: &str| {
+            render_rich(src, 80).links.into_iter().flatten().map(|l| l.url).collect::<Vec<_>>()
+        };
+        let doc = "doc:docs/journal/2026-12-05.md";
+        assert_eq!(links("log in `docs/journal/2026-12-05.md`."), vec![doc]);
+        assert_eq!(links("[log](docs/journal/2026-12-05.md)"), vec![doc]);
+        assert_eq!(links("[`./docs/journal/2026-12-05.md`](./docs/journal/2026-12-05.md)"), vec![doc]);
+        for not in ["`src/main.rs`", "`docs/`", "`docs/a b.md`", "`docs/../x.md`", "[x](javascript:1)"] {
+            assert!(links(not).is_empty(), "{not}");
+        }
     }
 
     /// **A document has a blank line between its blocks; a conversation stays packed.**

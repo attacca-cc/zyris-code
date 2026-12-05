@@ -1194,6 +1194,16 @@ impl State {
     /// **What the highlight covers, as text.** One place, because the colour on the cells and the
     /// words on the clipboard have to agree — reading the margins off the screen twice is how they
     /// drift apart.
+    /// **Whether anything is highlighted or held to copy — what Ctrl+C asks before it wipes a
+    /// draft.** The highlight on screen is `drag`; the words under it are `selection`, rebuilt from
+    /// whatever frame was last drawn, and a rebuild that finds only blanks (the text moved, the
+    /// drag ran over empty cells) sets it to `None` while the highlight stays. Asked of
+    /// `selection` alone, Ctrl+C over a visible highlight wiped the draft (reported 2026-12-05):
+    /// a highlight a person can see means copy, and nothing else.
+    pub fn highlighted(&self) -> bool {
+        self.selection.is_some() || self.drag.is_some_and(|d| !d.is_click())
+    }
+
     pub fn selected_text(&self, drag: &crate::selection::Drag) -> String {
         crate::selection::extract(&self.screen, &self.screen_body(), drag)
     }
@@ -1603,7 +1613,7 @@ pub fn on_key(state: &State, key: KeyEvent) -> Vec<Action> {
     // kitty protocol sends it as the very byte `Ctrl+C` is, so `Ctrl+C` over a selection copies
     // too — and keeps the highlight (`apply`), so pressing it again copies again rather than
     // wiping the draft; Esc or any other key lets the highlight go.
-    if ctrl && key.code == KeyCode::Char('c') && (shift || state.selection.is_some()) {
+    if ctrl && key.code == KeyCode::Char('c') && (shift || state.highlighted()) {
         return vec![Action::Copy];
     }
     if ctrl && key.code == KeyCode::Char('v') {
@@ -4210,7 +4220,13 @@ fn copy_out(state: &mut State) {
 fn clipboard_key(state: &mut State, action: &Action, tx: &mpsc::UnboundedSender<AppMsg>) {
     match action {
         Action::Copy => {
-            let said = match &state.selection {
+            // The words held, or failing that the ones under the highlight now (`highlighted`).
+            let under = state
+                .drag
+                .filter(|d| !d.is_click())
+                .map(|d| state.selected_text(&d))
+                .filter(|t| !t.trim().is_empty());
+            let said = match &state.selection.clone().or(under) {
                 None => state.lang.nothing_selected(),
                 Some(text) if crate::clipboard::export(text, state.caps.osc52) => {
                     state.lang.copied()
@@ -4277,10 +4293,14 @@ const DOCUMENT_WIDTH: u16 = 76;
 fn open_target(
     state: &mut State,
     url: &str,
+    project: Option<&str>,
     api: &Arc<AttaccaApiClient>,
     peering: Option<&crate::peering::Peering>,
     tx: &mpsc::UnboundedSender<(Option<Origin>, Action)>,
 ) {
+    if let Some(path) = url.strip_prefix(crate::markdown::DOC_SCHEME) {
+        return open_doc(state, path, project, api, tx);
+    }
     match (url.strip_prefix(crate::widgets::ARTIFACT_LINK), peering) {
         (Some(id), Some(peering)) => open_artifact(state, id, api, peering, tx),
         _ => open_link(state, url),
@@ -4336,6 +4356,35 @@ fn open_artifact(
         if let Some(frame) = frame {
             let _ = tx.send((None, Action::Frame(frame)));
         }
+    });
+}
+
+/// A project document (`docs/journal/….md`) read from attacca and shown in the document panel
+/// (user decision, 2026-12-05). It lives in the project the session is in, never on this computer.
+fn open_doc(
+    state: &mut State,
+    path: &str,
+    project: Option<&str>,
+    api: &Arc<AttaccaApiClient>,
+    tx: &mpsc::UnboundedSender<(Option<Origin>, Action)>,
+) {
+    let Some(project) = project else {
+        return state.set_status(state.lang.doc_not_read(path));
+    };
+    let (api, tx, lang) = (Arc::clone(api), tx.clone(), state.lang);
+    let (project, path) = (project.to_string(), path.to_string());
+    tokio::spawn(async move {
+        let frame = match api.docs_read(project, path.clone()).await {
+            Ok(doc) => {
+                let name = doc.path.rsplit('/').next().unwrap_or(&doc.path).to_string();
+                Frame::Document(Box::new((name, doc.path, doc.content)))
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, path, "could not read a project document");
+                Frame::Notice(lang.doc_not_read(&path))
+            }
+        };
+        let _ = tx.send((None, Action::Frame(frame)));
     });
 }
 
@@ -5680,7 +5729,7 @@ async fn run_inner(
                         // I/O, so it happens here — `apply` ignores the action. Spawned so
                         // the loop is not blocked on the browser.
                         Action::OpenLink(url) => {
-                            open_target(&mut state, url, &api, peering.as_ref(), &tx)
+                            open_target(&mut state, url, session.project(), &api, peering.as_ref(), &tx)
                         }
                         // **The list opens empty and fills itself.** Fetching it here would
                         // hold keys and drawing until the server answered, so the box goes up
@@ -5774,7 +5823,7 @@ async fn run_inner(
                     if matches!(action, Action::Release) {
                         copy_out(&mut state);
                         if let Some(url) = state.link_out.take() {
-                            open_target(&mut state, &url, &api, peering.as_ref(), &tx);
+                            open_target(&mut state, &url, session.project(), &api, peering.as_ref(), &tx);
                         }
                     }
 
@@ -10286,6 +10335,25 @@ mod tests {
         assert_eq!(on_key(&s, c), vec![Action::Copy]);
         apply(&mut s, &Action::ClearSelection);
         assert_eq!(on_key(&s, c), vec![Action::ArmQuit]);
+    }
+
+    /// **A highlight on screen means Ctrl+C copies, even when the words under it were lost**
+    /// (reported 2026-12-05): a redraw that read only blanks under it left `selection` empty, and
+    /// the draft was wiped while the highlight stayed.
+    #[test]
+    fn ctrl_c_over_a_visible_highlight_never_wipes_the_draft() {
+        let mut s = state();
+        s.input.insert_str("반쯤 쓴 말");
+        s.drag = Some(crate::selection::Drag { from: (2, 0), to: (3, 10) });
+        s.selection = None;
+        let c = key(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(on_key(&s, c), vec![Action::Copy]);
+        apply(&mut s, &Action::Copy);
+        assert_eq!(s.input.text, "반쯤 쓴 말");
+        assert_eq!(on_key(&s, c), vec![Action::Copy], "the highlight is still up");
+        // A click is not a highlight.
+        s.drag = Some(crate::selection::Drag { from: (2, 4), to: (2, 4) });
+        assert_eq!(on_key(&s, c), vec![Action::ClearDraft]);
     }
 
     /// **Ctrl+C over a typed draft wipes it** (user decision, 2026-12-05); a selection still
