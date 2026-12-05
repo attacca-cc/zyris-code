@@ -15,6 +15,24 @@ use crate::timeline::Item;
 pub struct Subagent {
     pub summary: String,
     pub status: SubagentStatus,
+    /// Its chat's title; empty when there is none yet.
+    pub title: String,
+}
+
+/// The title attacca gives a chat before it is named (`DEFAULT_SESSION_TITLE`).
+const UNNAMED: &str = "New chat";
+
+impl Subagent {
+    /// What the sidebar calls it: its chat's title (user decision, 2026-12-05), or the first line
+    /// of what it last said while it has none.
+    pub fn name(&self) -> &str {
+        let title = self.title.trim();
+        if title.is_empty() || title == UNNAMED {
+            self.summary.lines().next().unwrap_or_default()
+        } else {
+            title
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -92,8 +110,8 @@ pub fn subagents(items: &[Item]) -> Vec<Subagent> {
     items
         .iter()
         .filter_map(|item| match item {
-            Item::Subagent { status, summary, .. } => {
-                Some(Subagent { summary: summary.clone(), status: *status })
+            Item::Subagent { status, summary, title, .. } => {
+                Some(Subagent { summary: summary.clone(), status: *status, title: title.clone() })
             }
             _ => None,
         })
@@ -118,7 +136,11 @@ mod tests {
     }
 
     fn running() -> Vec<Subagent> {
-        vec![Subagent { summary: "look".into(), status: SubagentStatus::Running }]
+        vec![Subagent {
+            summary: "look".into(),
+            status: SubagentStatus::Running,
+            title: String::new(),
+        }]
     }
 
     #[test]
@@ -152,14 +174,35 @@ mod tests {
         let entry = |status| crate::event::Entry {
             id: Some("e1".into()),
             seq: 3,
-            kind: crate::event::EntryKind::Subagent { status, summary: "look".into() },
+            kind: crate::event::EntryKind::Subagent {
+                status,
+                summary: "look".into(),
+                title: String::new(),
+            },
         };
         t.upsert(entry(SubagentStatus::Running));
         t.upsert(entry(SubagentStatus::Completed));
         assert_eq!(
             subagents(t.items()),
-            [Subagent { summary: "look".into(), status: SubagentStatus::Completed }]
+            [Subagent {
+                summary: "look".into(),
+                status: SubagentStatus::Completed,
+                title: String::new()
+            }]
         );
+    }
+
+    /// The chat's title names a subagent; before it has one, its first line does.
+    #[test]
+    fn a_subagent_is_named_by_its_chat() {
+        let s = |title: &str| Subagent {
+            summary: "## Bottom line\nmore".into(),
+            status: SubagentStatus::Running,
+            title: title.into(),
+        };
+        assert_eq!(s("Sub-agent: research the vendor").name(), "Sub-agent: research the vendor");
+        assert_eq!(s("").name(), "## Bottom line");
+        assert_eq!(s("New chat").name(), "## Bottom line");
     }
 
     /// A poll that did not answer keeps what was there.

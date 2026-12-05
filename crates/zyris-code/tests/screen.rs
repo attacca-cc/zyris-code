@@ -2426,7 +2426,7 @@ fn the_create_row_is_ruled_off_from_the_sessions() {
     s.picker = Some(long_session_list(3));
     let screen = dump(&mut s, 80, 24);
     let lines: Vec<&str> = screen.lines().collect();
-    let at = lines.iter().position(|l| l.contains("새 쓰레드")).expect("no create row");
+    let at = lines.iter().position(|l| l.contains("새 채팅")).expect("no create row");
     assert!(lines[at + 1].contains('─'), "no rule:\n{screen}");
 }
 
@@ -2439,7 +2439,7 @@ fn the_create_row_is_coloured_apart_from_the_list() {
     // The box is centered (width 64), and the inner text starts after `❯ `.
     const LABEL_X: u16 = 8 + 1 + 2;
     let screen = dump(&mut s, 80, 24);
-    let top = screen.lines().position(|l| l.contains("새 쓰레드")).unwrap() as u16;
+    let top = screen.lines().position(|l| l.contains("새 채팅")).unwrap() as u16;
     let create = cell_fg(&mut s, 80, 24, LABEL_X, top);
     let session = cell_fg(&mut s, 80, 24, LABEL_X, top + 2);
     assert_eq!(

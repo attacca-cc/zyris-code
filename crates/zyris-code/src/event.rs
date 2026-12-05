@@ -97,6 +97,9 @@ pub enum EntryKind {
     Subagent {
         status: SubagentStatus,
         summary: String,
+        /// The subagent's own chat title, which attacca re-reads on every update. Empty from a
+        /// server that predates it.
+        title: String,
     },
     Error(String),
 }
@@ -152,6 +155,7 @@ pub fn entry_from(event: &ZSessionEvent) -> Option<Entry> {
         "subagent_update" => EntryKind::Subagent {
             status: SubagentStatus::from_wire(p.get("status").and_then(Value::as_str)),
             summary: text(p, "summary"),
+            title: text(p, "title"),
         },
         "tool_call" => {
             let name = text(p, "name");
@@ -335,6 +339,21 @@ mod tests {
     /// the status is the only thing on it that tells the two apart, and reading it wrong leaves a
     /// subagent that is still working looking exactly like one that has finished (issue #32,
     /// 2026-09-18).
+    /// The subagent's chat title rides on the update; an older attacca sends none.
+    #[test]
+    fn a_subagent_update_carries_its_chat_title() {
+        let title_of = |payload| match entry_from(&ev(6, "subagent_update", payload)).unwrap().kind
+        {
+            EntryKind::Subagent { title, .. } => title,
+            other => panic!("not a subagent row: {other:?}"),
+        };
+        assert_eq!(
+            title_of(json!({"status": "running", "title": "Sub-agent: find shops"})),
+            "Sub-agent: find shops"
+        );
+        assert_eq!(title_of(json!({"status": "running"})), "");
+    }
+
     #[test]
     fn a_subagent_update_carries_how_it_is_getting_on() {
         fn status_of(e: &ZSessionEvent) -> SubagentStatus {

@@ -136,6 +136,8 @@ pub enum Item {
         /// still working** — the event arrives again, updated in place, when it ends.
         status: crate::event::SubagentStatus,
         summary: String,
+        /// Its chat's title; empty when the server sent none.
+        title: String,
     },
     /// What the agent asked. It stands **outside**, not inside the work card — it's something to answer.
     Question {
@@ -493,12 +495,17 @@ impl Timeline {
                     open_work = None;
                     out.push(Item::Error { seq, message: message.clone() });
                 }
-                EntryKind::Subagent { status, summary } => {
+                EntryKind::Subagent { status, summary, title } => {
                     // **A subagent's answer is a message, so it closes the stretch of working**
                     // (user decision, 2026-12-05): the reasoning after it — waiting on it, using
                     // it — opens a card of its own below it, in the order it happened.
                     open_work = None;
-                    out.push(Item::Subagent { seq, status: *status, summary: summary.clone() });
+                    out.push(Item::Subagent {
+                        seq,
+                        status: *status,
+                        summary: summary.clone(),
+                        title: title.clone(),
+                    });
                 }
                 EntryKind::Question { steps, answered } => {
                     // A question must not be buried in a card. Close the run and stand it outside.
@@ -1456,6 +1463,7 @@ mod tests {
             EntryKind::Subagent {
                 status: crate::event::SubagentStatus::Completed,
                 summary: "결과".into(),
+                title: String::new(),
             },
         ));
         t.upsert(think(4, "대기 중"));

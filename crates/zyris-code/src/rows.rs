@@ -825,7 +825,7 @@ fn make(item: &Item, width: u16, folds: &Folds, turn: Turn, lang: crate::lang::L
         // could be read off it (2026-09-18, issue #32). It wears a head of its own now, in the
         // accent colour, and the sentence under it is ordinary text: the one thing on this row
         // worth reading.
-        Item::Subagent { seq, status, summary } => {
+        Item::Subagent { seq, status, summary, .. } => {
             // **The head says which of the three it is**, because the same event arrives when the
             // subagent starts and again, updated in place, when it ends: without the status the row
             // read the same while the subagent was still working as it did once it was done
@@ -1916,7 +1916,8 @@ mod tests {
             after(Item::Subagent {
                 seq: 9,
                 status: crate::event::SubagentStatus::Running,
-                summary: "looking".into()
+                summary: "looking".into(),
+                title: String::new(),
             }),
             Some(1)
         );
@@ -2212,7 +2213,12 @@ mod tests {
     #[test]
     fn a_long_subagent_answer_folds_to_three_lines() {
         let summary = (1..=6).map(|i| format!("line {i}\n\n")).collect::<String>();
-        let item = |status| Item::Subagent { seq: 9, status, summary: summary.clone() };
+        let item = |status| Item::Subagent {
+            seq: 9,
+            status,
+            summary: summary.clone(),
+            title: String::new(),
+        };
         let done = [item(crate::event::SubagentStatus::Completed)];
 
         let shut = rows(&done, 60, &Folds::new(), crate::lang::Lang::En);
@@ -2266,6 +2272,7 @@ mod tests {
                 seq: 5,
                 status: crate::event::SubagentStatus::Completed,
                 summary: "하위 에이전트가 끝났다".into(),
+                title: String::new(),
             },
         ]
     }
@@ -2370,10 +2377,12 @@ mod tests {
     fn a_subagent_row_says_what_it_is_and_how_it_is_doing() {
         use crate::event::SubagentStatus;
         let row = |status| {
-            let items =
-                [Item::Subagent {
-                    seq: 1, status, summary: "**세 파일**을 고쳤습니다.".into()
-                }];
+            let items = [Item::Subagent {
+                seq: 1,
+                status,
+                summary: "**세 파일**을 고쳤습니다.".into(),
+                title: String::new(),
+            }];
             rows(&items, 60, &Folds::new(), crate::lang::Lang::Ko)
         };
 

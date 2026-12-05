@@ -77,7 +77,7 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut State) {
                     lines.push(Line::from(vec![
                         Span::styled("● ", Style::default().fg(color)),
                         Span::styled(
-                            truncate_to(first_line(&s.summary), width.saturating_sub(2)),
+                            truncate_to(s.name(), width.saturating_sub(2)),
                             Style::default().fg(theme::text()),
                         ),
                     ]));
@@ -150,10 +150,6 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut State) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn first_line(text: &str) -> &str {
-    text.lines().next().unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,6 +185,7 @@ mod tests {
             kind: crate::event::EntryKind::Subagent {
                 status: SubagentStatus::Running,
                 summary: "reading the logs".into(),
+                title: String::new(),
             },
         });
         s.sidebar = Sidebar { goal: None, artifacts: vec![artifact("a1", "Release notes")] };
