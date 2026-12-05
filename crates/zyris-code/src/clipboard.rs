@@ -84,7 +84,13 @@ fn tools(
         out.push(if read { ("pbpaste", &[]) } else { ("pbcopy", &[]) });
     }
     if set("WAYLAND_DISPLAY") {
-        out.push(if read { ("wl-paste", &["--no-newline"]) } else { ("wl-copy", &[]) });
+        // `--type text`: with a picture on the clipboard a bare `wl-paste` hands over its bytes,
+        // and those went into the draft as gibberish (reported 2026-12-05).
+        out.push(if read {
+            ("wl-paste", &["--no-newline", "--type", "text"])
+        } else {
+            ("wl-copy", &[])
+        });
     }
     if set("DISPLAY") {
         out.push((
@@ -122,6 +128,81 @@ pub fn read() -> Option<String> {
         }
     }
     asked.then(String::new)
+}
+
+/// A picture on the system clipboard, in the first image type it is offered in. `None` when there
+/// is none, or nothing to ask — over SSH the clipboard is another machine's.
+///
+/// Blocking: the caller keeps it off the draw loop.
+pub fn read_image() -> Option<crate::pasted::Image> {
+    use std::process::{Command, Stdio};
+    let run = |program: &str, args: &[&str]| -> Option<Vec<u8>> {
+        let out = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        (out.status.success() && !out.stdout.is_empty()).then_some(out.stdout)
+    };
+    let set = |k: &str| std::env::var(k).is_ok_and(|v| !v.is_empty());
+    if set("SSH_CONNECTION") || set("SSH_TTY") {
+        return None;
+    }
+    let found = |media_type: &str, bytes: Vec<u8>| {
+        let ext = media_type.rsplit('/').next().unwrap_or("png");
+        Some(crate::pasted::Image {
+            name: format!("clipboard.{}", if ext == "jpeg" { "jpg" } else { ext }),
+            media_type: media_type.to_string(),
+            bytes,
+        })
+    };
+    if cfg!(windows) {
+        let said = run(
+            "powershell.exe",
+            &["-NoProfile", "-NonInteractive", "-STA", "-Command", WINDOWS_IMAGE],
+        )?;
+        let text = String::from_utf8_lossy(&said);
+        let bytes = base64::engine::general_purpose::STANDARD.decode(text.trim()).ok()?;
+        return found("image/png", bytes);
+    }
+    if cfg!(target_os = "macos") {
+        let said = run("osascript", &["-e", "the clipboard as «class PNGf»"])?;
+        return found("image/png", mac_png(&String::from_utf8_lossy(&said))?);
+    }
+    if set("WAYLAND_DISPLAY") {
+        if let Some(t) = run("wl-paste", &["--list-types"])
+            .and_then(|l| image_type(&String::from_utf8_lossy(&l)))
+        {
+            if let Some(bytes) = run("wl-paste", &["--type", t]) {
+                return found(t, bytes);
+            }
+        }
+    }
+    if set("DISPLAY") {
+        let targets = run("xclip", &["-selection", "clipboard", "-t", "TARGETS", "-o"])?;
+        let t = image_type(&String::from_utf8_lossy(&targets))?;
+        return found(t, run("xclip", &["-selection", "clipboard", "-t", t, "-o"])?);
+    }
+    None
+}
+
+/// Prints the clipboard's picture as base64 PNG, and nothing when it holds none.
+const WINDOWS_IMAGE: &str = "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
+    $i=[System.Windows.Forms.Clipboard]::GetImage(); if ($i) { $m=New-Object System.IO.MemoryStream; \
+    $i.Save($m,[System.Drawing.Imaging.ImageFormat]::Png); [Convert]::ToBase64String($m.ToArray()) }";
+
+/// The first image type among those a clipboard lists, one per line, in the order an agent reads
+/// them best.
+fn image_type(listed: &str) -> Option<&'static str> {
+    let offered: Vec<&str> = listed.lines().map(str::trim).collect();
+    ["image/png", "image/jpeg", "image/gif", "image/webp"].into_iter().find(|t| offered.contains(t))
+}
+
+/// The bytes in AppleScript's `«data PNGf89504E47…»`.
+fn mac_png(said: &str) -> Option<Vec<u8>> {
+    let hex = said.trim().strip_prefix("«data PNGf")?.strip_suffix('»')?;
+    (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect()
 }
 
 /// Hands `text` to the first clipboard tool that starts. Written and waited on in a thread of its
@@ -253,5 +334,14 @@ mod tests {
         let want: Vec<String> = text.encode_utf16().map(|u| u.to_string()).collect();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), want.join(","));
         assert_eq!(read().as_deref(), Some(text));
+    }
+
+    #[test]
+    fn a_clipboard_picture_is_found_by_its_type() {
+        assert_eq!(super::image_type("text/plain\nimage/jpeg\nimage/png\n"), Some("image/png"));
+        assert_eq!(super::image_type("TARGETS\nimage/gif"), Some("image/gif"));
+        assert_eq!(super::image_type("text/plain\nUTF8_STRING"), None);
+        assert_eq!(super::mac_png("«data PNGf89504E47»\n"), Some(vec![0x89, 0x50, 0x4E, 0x47]));
+        assert_eq!(super::mac_png("missing value"), None);
     }
 }

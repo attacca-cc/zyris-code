@@ -438,15 +438,15 @@ impl Lang {
 
     // ── Lists (picker)
     pub fn new_thread(self) -> &'static str {
-        self.pick("＋ 새 쓰레드", "+ New thread")
+        self.pick("＋ 새 채팅", "+ New chat")
     }
     pub fn projects(self) -> &'static str {
         self.pick("프로젝트", "Projects")
     }
     pub fn threads_in(self, project: &str) -> String {
         match self {
-            Lang::Ko => format!("쓰레드  ∙  {project}"),
-            Lang::En => format!("Threads  ∙  {project}"),
+            Lang::Ko => format!("채팅  ∙  {project}"),
+            Lang::En => format!("Chats  ∙  {project}"),
         }
     }
     pub fn agents(self) -> &'static str {
@@ -1685,6 +1685,24 @@ impl Lang {
         )
     }
     /// `Ctrl+V` where the clipboard cannot be read from here: over SSH, or with no clipboard tool.
+    /// What stands for a picture in the draft until it is sent.
+    pub fn image_marker(self, n: usize) -> String {
+        match self {
+            Lang::Ko => format!("[사진 #{n}]"),
+            Lang::En => format!("[Image #{n}]"),
+        }
+    }
+    pub fn image_too_big(self, name: &str, bytes: usize) -> String {
+        let mib = bytes as f64 / (1024.0 * 1024.0);
+        match self {
+            Lang::Ko => {
+                format!("{name}은(는) {mib:.1} MiB라 붙일 수 없습니다 ‒ 사진은 4 MiB까지입니다.")
+            }
+            Lang::En => {
+                format!("{name} is {mib:.1} MiB and can't be attached ‒ pictures go up to 4 MiB.")
+            }
+        }
+    }
     pub fn paste_not_read(self) -> &'static str {
         self.pick(
             "여기서는 클립보드를 읽을 수 없습니다 ‒ 터미널의 붙여넣기(Ctrl+Shift+V, 우클릭)를 쓰세요.",
@@ -1816,6 +1834,18 @@ impl Lang {
         }
     }
     // ── Sidebar
+    pub fn sending(self) -> &'static str {
+        self.pick("메시지를 보내는 중…", "Sending your message…")
+    }
+    pub fn subagent_chat(self) -> &'static str {
+        self.pick("서브 에이전트의 대화", "The subagent's chat")
+    }
+    pub fn doc_not_read(self, path: &str) -> String {
+        match self {
+            Lang::Ko => format!("프로젝트 문서를 읽지 못했습니다: {path}"),
+            Lang::En => format!("Could not read the project document: {path}"),
+        }
+    }
     pub fn artifact_fell_back(self, link: &str) -> String {
         match self {
             Lang::Ko => format!("파일을 받지 못해 웹 링크를 엽니다: {link}"),
@@ -1824,6 +1854,9 @@ impl Lang {
     }
     pub fn sidebar_subagents(self) -> &'static str {
         self.pick("서브 에이전트", "Subagents")
+    }
+    pub fn sidebar_todos(self) -> &'static str {
+        self.pick("할 일", "Todos")
     }
     pub fn sidebar_goal(self) -> &'static str {
         self.pick("목표", "Goal")
@@ -2450,9 +2483,10 @@ impl Lang {
         }
     }
     /// Says the result was cut short. **Without it, "nothing more matched" and "we stopped
-    /// looking" are indistinguishable.**
+    /// looking" are indistinguishable.** A bare `…`, in every language (user decision,
+    /// 2026-12-05).
     pub fn detail_truncated(self) -> &'static str {
-        self.pick("… 여기까지만 가져왔습니다", "… cut short here")
+        "…"
     }
     /// A reasoning chip with no title and no words yet.
     pub fn thinking(self) -> &'static str {
@@ -2475,9 +2509,6 @@ impl Lang {
     }
     pub fn detail_no_output(self) -> &'static str {
         self.pick("(출력 없음)", "(no output)")
-    }
-    pub fn detail_clipped(self) -> &'static str {
-        self.pick("… (잘렸습니다)", "… (clipped)")
     }
     /// The byte offset a ranged `file_io.read` started at. It keeps repeated reads of one file apart.
     pub fn action_from_byte(self, offset: i64) -> String {
@@ -2567,8 +2598,8 @@ impl Lang {
     /// as the key being broken, which is worse than saying it cannot be done.
     pub fn threads_stay(self) -> &'static str {
         self.pick(
-            "쓰레드는 아직 지울 수 없습니다. 서버에 지우는 길이 없습니다",
-            "Threads can't be deleted yet: the server offers no way to",
+            "채팅은 아직 지울 수 없습니다. 서버에 지우는 길이 없습니다",
+            "Chats can't be deleted yet: the server offers no way to",
         )
     }
     /// Del on the "new" row, or on a list where nothing can go.
@@ -2661,8 +2692,8 @@ impl Lang {
     }
     pub fn thread_list_error(self, e: &str) -> String {
         match self {
-            Lang::Ko => format!("thread 목록을 읽지 못했습니다: {e}"),
-            Lang::En => format!("Couldn't read the thread list: {e}"),
+            Lang::Ko => format!("채팅 목록을 읽지 못했습니다: {e}"),
+            Lang::En => format!("Couldn't read the chat list: {e}"),
         }
     }
     pub fn history_error(self, e: &str) -> String {
@@ -2869,7 +2900,6 @@ mod tests {
             (ko.detail_error(), en.detail_error()),
             (ko.detail_timed_out(), en.detail_timed_out()),
             (ko.detail_no_output(), en.detail_no_output()),
-            (ko.detail_clipped(), en.detail_clipped()),
             (ko.default_shell(), en.default_shell()),
             (ko.picker_close(), en.picker_close()),
             (ko.picker_back(), en.picker_back()),
@@ -2941,7 +2971,6 @@ mod tests {
             en.detail_error(),
             en.detail_timed_out(),
             en.detail_no_output(),
-            en.detail_clipped(),
             en.default_shell(),
             en.picker_close(),
             en.picker_back(),
@@ -3058,8 +3087,8 @@ mod tests {
     /// In Korean, thread is **sseuredeu**. Keeping the English word would make it stick out in the list.
     #[test]
     fn thread_reads_as_sseurede_in_korean() {
-        assert!(Lang::Ko.new_thread().contains("쓰레드"), "{}", Lang::Ko.new_thread());
-        assert!(Lang::Ko.threads_in("proj").contains("쓰레드"));
+        assert!(Lang::Ko.new_thread().contains("채팅"), "{}", Lang::Ko.new_thread());
+        assert!(Lang::Ko.threads_in("proj").contains("채팅"));
     }
 
     /// The sentences that carry a count or a cause are translated too, whatever they carry.

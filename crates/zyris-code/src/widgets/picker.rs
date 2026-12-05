@@ -306,7 +306,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(w, h)).expect("terminal");
         terminal.draw(|f| draw(f, f.area(), picker, crate::lang::Lang::Ko, 0)).expect("draw");
         // **The cell behind a wide character has to be skipped.** ratatui fills it with a space,
-        // so joining every cell turns `새 쓰레드` into `새  쓰 레 드` and no search ever matches.
+        // so joining every cell turns `새 채팅` into `새  채 팅` and no search ever matches.
         let buf = terminal.backend().buffer().clone();
         (0..h)
             .map(|y| {
@@ -338,7 +338,7 @@ mod tests {
         let rows = render(&mut picker, 80, 20);
         let head = rows
             .iter()
-            .position(|r| r.contains("＋ 새 쓰레드"))
+            .position(|r| r.contains("＋ 새 채팅"))
             .expect("the create row is gone from a scrolled list");
         // It is the first thing under the top border, above everything that scrolls.
         assert!(head <= 1, "the create row is not at the top: {rows:#?}");

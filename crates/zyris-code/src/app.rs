@@ -277,14 +277,16 @@ pub enum Action {
     Home,
     End,
     Submit(String),
+    /// Ctrl+C with something typed: the draft goes, whole.
+    ClearDraft,
+    /// A picture into the draft: its marker at the cursor, its bytes into `State::images`.
+    AttachImage(crate::pasted::Image),
     Wheel(i32),
     /// Keyboard page scroll. Same sign as `Wheel` — positive goes up. The wheel is
     /// the only other way to scroll, and not every terminal delivers wheel events
     /// (mobile SSH, tmux without mouse) — history must be reachable by keyboard alone.
     Page(i32),
     ToggleFold,
-    /// Unfold or fold the todo list under the activity line (Ctrl+T, or a click on that line).
-    ToggleTodos,
     /// Unfolds the plan waiting to be approved, or folds it again.
     TogglePlan,
     /// Where the mouse was pressed. Screen coordinates.
@@ -417,9 +419,11 @@ pub struct State {
     pub timeline: Timeline,
     /// This session's todo list, rebuilt from its todo tool calls (`todos.rs`).
     pub todos: crate::todos::Todos,
-    /// Whether the todo list is unfolded under the activity line. **Closed by default and only
-    /// the person opens it** — the same rule the reasoning chips follow. Ctrl+T, or a click on
-    /// the activity line.
+    /// Whether a subagent in this conversation is still working, worked out each frame
+    /// (`widgets::draw`). Its dot blinks and its row breathes even after the turn that started it
+    /// has ended, so the frames for that are owed while this is set.
+    pub subagent_running: bool,
+    /// Whether the sidebar's todo list is open whole (`widgets::sidebar::TODOS_LINK`).
     pub todos_open: bool,
     pub folds: Folds,
     pub input: Input,
@@ -520,6 +524,14 @@ pub struct State {
     /// Links visible in the final composed frame, in absolute screen cells. Rebuilt every frame
     /// so an overlay can replace both the drawing and the hit target underneath it.
     pub screen_links: Vec<ScreenLink>,
+    /// The pull request's number on the git strip, as drawn last frame. **A plain click opens it**
+    /// (user decision, 2026-12-05): that row starts no selection, so the click means nothing else.
+    pub pull_link: Option<ScreenLink>,
+    /// Pictures put into a draft, each by the marker that stands for it in the text. One goes out
+    /// with the message whose text still holds its marker (`pasted`).
+    pub images: Vec<(String, crate::pasted::Image)>,
+    /// How many pictures this window has numbered, so a marker is never used twice.
+    pub images_made: usize,
     /// The selected range, in **screen** coordinates. **It survives releasing the mouse** — if
     /// it vanished on release there would be no moment to press Ctrl+C.
     ///
@@ -586,9 +598,9 @@ pub struct State {
     pub plan: Option<crate::plan::Plan>,
     /// The area the question screen occupies. Used to map a click to a row.
     pub ask_area: Option<ratatui::layout::Rect>,
-    /// Which screen row the activity line was drawn on. Clicking it opens the todo list, and
-    /// `apply` is pure — so the drawing side writes it down here, the way `view_total` is.
-    pub activity_row: Option<u16>,
+    /// Where the sidebar was drawn, so a click on it is not taken for a click on the conversation
+    /// row beside it. `apply` is pure — the drawing side writes it down, the way `view_total` is.
+    pub sidebar_area: Option<ratatui::layout::Rect>,
     /// A message `apply` has decided goes out now. The I/O side takes it right after `apply` and
     /// sends it.
     ///
@@ -796,6 +808,7 @@ impl Default for State {
         Self {
             timeline: Timeline::new(),
             todos: crate::todos::Todos::new(),
+            subagent_running: false,
             todos_open: false,
             folds: Folds::new(),
             input: Input::new(),
@@ -831,6 +844,9 @@ impl Default for State {
             view_links: Vec::new(),
             view_body: Vec::new(),
             screen_links: Vec::new(),
+            pull_link: None,
+            images: Vec::new(),
+            images_made: 0,
             drag: None,
             drag_top: 0,
             drag_anchor: None,
@@ -847,7 +863,7 @@ impl Default for State {
             dismissed_question: None,
             plan: None,
             ask_area: None,
-            activity_row: None,
+            sidebar_area: None,
             outbox: None,
             plugin_commands: Vec::new(),
             picker: None,
@@ -1087,7 +1103,15 @@ impl State {
             return;
         }
         self.timeline.echo(text.as_str());
+        self.start_sending();
         self.outbox = Some(text);
+    }
+
+    /// **A message is out and nothing of its turn has come back**: say so under it (user decision,
+    /// 2026-12-05). Taken down by the first thing of the turn that is not the message itself
+    /// (`Frame::Event`), a send that failed (`unsend`), or leaving the conversation.
+    pub fn start_sending(&mut self) {
+        self.timeline.set_pending(Some(self.lang.sending().to_string()));
     }
 
     /// A message that did not go out. **It comes back into the draft and its echo comes off the
@@ -1096,6 +1120,7 @@ impl State {
     /// The draft may have been started again while the send was out; it is kept, after the text
     /// that came back, rather than overwritten.
     pub fn unsend(&mut self, text: &str, why: String) {
+        self.timeline.set_pending(None);
         self.timeline.take_back(text);
         self.give_back(text);
         self.set_error(why);
@@ -1179,6 +1204,16 @@ impl State {
     /// **What the highlight covers, as text.** One place, because the colour on the cells and the
     /// words on the clipboard have to agree — reading the margins off the screen twice is how they
     /// drift apart.
+    /// **Whether anything is highlighted or held to copy — what Ctrl+C asks before it wipes a
+    /// draft.** The highlight on screen is `drag`; the words under it are `selection`, rebuilt from
+    /// whatever frame was last drawn, and a rebuild that finds only blanks (the text moved, the
+    /// drag ran over empty cells) sets it to `None` while the highlight stays. Asked of
+    /// `selection` alone, Ctrl+C over a visible highlight wiped the draft (reported 2026-12-05):
+    /// a highlight a person can see means copy, and nothing else.
+    pub fn highlighted(&self) -> bool {
+        self.selection.is_some() || self.drag.is_some_and(|d| !d.is_click())
+    }
+
     pub fn selected_text(&self, drag: &crate::selection::Drag) -> String {
         crate::selection::extract(&self.screen, &self.screen_body(), drag)
     }
@@ -1234,6 +1269,12 @@ impl State {
         fold.user_touched = true;
         let now = fold.open;
         self.view_open.insert(seq, now);
+        // **Opening grows downward** (user decision, 2026-12-05). A view stuck to the bottom
+        // followed the new lines and slid everything above, the line just clicked included, up
+        // the screen; let go of the bottom where it is and the rows above stay put.
+        if now {
+            self.scroll.stick = false;
+        }
         // **Opening fades in; closing snaps shut.** An arrival is lines already laid out, so they
         // only have to be drawn washed out and brought up. A departure was given a fade of its own
         // once, and it was the thing that smeared a fade across the whole screen: it meant keeping
@@ -1487,6 +1528,15 @@ pub fn paste_text(text: &str) -> String {
         .collect()
 }
 
+/// What a terminal paste becomes: the pictures, when it is nothing but image file paths — a file
+/// dropped on the window arrives as its path — and otherwise the text.
+fn pasted(text: &str) -> Vec<Action> {
+    match crate::pasted::files_in(text) {
+        Some(images) => images.into_iter().map(Action::AttachImage).collect(),
+        None => vec![Action::Paste(paste_text(text))],
+    }
+}
+
 /// What `Tab` puts into a draft, and what a pasted tab becomes (`paste_text`).
 const TAB: &str = "    ";
 
@@ -1571,8 +1621,9 @@ pub fn on_key(state: &State, key: KeyEvent) -> Vec<Action> {
     // **Copy and paste come before every surface, as quitting does.** `Ctrl+Shift+C` is the
     // terminal's copy key and must never count towards a quit (issue #55). A terminal without the
     // kitty protocol sends it as the very byte `Ctrl+C` is, so `Ctrl+C` over a selection copies
-    // too — the highlight goes with it (`apply`), and the next press is the quit again.
-    if ctrl && key.code == KeyCode::Char('c') && (shift || state.selection.is_some()) {
+    // too — and keeps the highlight (`apply`), so pressing it again copies again rather than
+    // wiping the draft; Esc or any other key lets the highlight go.
+    if ctrl && key.code == KeyCode::Char('c') && (shift || state.highlighted()) {
         return vec![Action::Copy];
     }
     if ctrl && key.code == KeyCode::Char('v') {
@@ -1795,6 +1846,12 @@ pub fn on_key(state: &State, key: KeyEvent) -> Vec<Action> {
         // intend is the one that cannot be taken back. **Esc is the key that stops a turn, and it
         // is the only one** (2026-09-15). Copy was decided at the top: this arm is only reached
         // with nothing selected.
+        // **Ctrl+C over a typed draft wipes the draft** (user decision, 2026-12-05), the shell's own
+        // habit; with nothing typed it is the quit below. Not under a list or a window: what is
+        // typed there is not the draft.
+        KeyCode::Char('c') if ctrl && !state.input.text.is_empty() && !covered(state) => {
+            vec![Action::ClearDraft]
+        }
         KeyCode::Char('c') if ctrl => {
             // **Two presses, so one accident does not close the window.** A turn running, or a
             // stop that never took because the server hung, no longer stands between the press
@@ -1812,9 +1869,6 @@ pub fn on_key(state: &State, key: KeyEvent) -> Vec<Action> {
         // has job control to hand the terminal to.
         KeyCode::Char('z') if ctrl && cfg!(unix) => vec![Action::Suspend],
         KeyCode::Char('o') if ctrl => vec![Action::ToggleFold],
-        // **t for tasks.** Nothing else claims Ctrl+T here, and the terminal sends it through
-        // untouched — it is not one of the bytes a tty reserves.
-        KeyCode::Char('t') if ctrl => vec![Action::ToggleTodos],
         // **p for plan.** Nothing else claims Ctrl+P here — `Ctrl+P` is history-back only while
         // there is something to recall, and this arm sits after that one.
         KeyCode::Char('p') if ctrl && state.plan.is_some() => vec![Action::TogglePlan],
@@ -2179,6 +2233,9 @@ pub fn apply(state: &mut State, action: &Action) {
             | Action::Repaint
             | Action::ClearSelection
             | Action::Frame(_)
+            // **A copy keeps the highlight** (2026-12-05): Ctrl+C pressed again over it copies
+            // again, rather than wiping the draft the way Ctrl+C with nothing selected does.
+            | Action::Copy
     ) && (state.drag.is_some() || state.selection.is_some())
     {
         state.drag = None;
@@ -2441,7 +2498,21 @@ pub fn apply(state: &mut State, action: &Action) {
                 state.flip_fold(key);
             }
         }
-        Action::ToggleTodos => state.todos_open = !state.todos_open,
+        Action::ClearDraft => {
+            state.input.take();
+            state.recall = None;
+        }
+        Action::AttachImage(image) => {
+            if !image.fits() {
+                state.set_error(state.lang.image_too_big(&image.name, image.bytes.len()));
+                return;
+            }
+            state.images_made += 1;
+            let marker = state.lang.image_marker(state.images_made);
+            state.input.insert_str(&marker);
+            state.images.push((marker, image.clone()));
+            state.recall = None;
+        }
         Action::TogglePlan => {
             if let Some(plan) = &mut state.plan {
                 plan.open = !plan.open;
@@ -2564,12 +2635,14 @@ pub fn apply(state: &mut State, action: &Action) {
                 }
             }
             if drag.is_click() && !state.press_cannot_click && !covered(state) {
-                // **A click on the activity line opens or folds the todo list.** Only when there
-                // is one to show — on every other line that row is ordinary text, and taking the
-                // click would cost the ability to select it.
-                if !state.todos.is_empty() && state.activity_row == Some(drag.from.0 as u16) {
+                // **A click on the sidebar is not a click on the conversation** (reported
+                // 2026-12-05): the row beside it was folded by a click on the sidebar's blank
+                // space. Its links were answered above; the rest of it does nothing.
+                let (x, y) = (drag.from.1 as u16, drag.from.0 as u16);
+                if state.sidebar_area.is_some_and(|r| {
+                    (r.x..r.right()).contains(&x) && (r.y..r.bottom()).contains(&y)
+                }) {
                     state.drag = None;
-                    state.todos_open = !state.todos_open;
                     return;
                 }
                 // No movement means a click — if that row is a foldable node head (a topic,
@@ -3078,6 +3151,11 @@ fn apply_frame(state: &mut State, frame: &Frame) {
             if let (Some(change), Some(entry)) = (todo, entry) {
                 state.todos.note(entry.seq, change.clone());
             }
+            // **The turn has answered**: anything but the message itself coming back means the
+            // agent has it.
+            if entry.as_ref().is_some_and(|e| !matches!(e.kind, crate::event::EntryKind::User(_))) {
+                state.timeline.set_pending(None);
+            }
             // **The plan panel opens the same way the question panel does, and closes the same way.**
             // History comes through here too, so opening a thread reopens the plan it is waiting on —
             // a plan submitted while nobody was watching is otherwise unapprovable, there being no
@@ -3200,7 +3278,7 @@ fn apply_frame(state: &mut State, frame: &Frame) {
         Frame::Sidebar(fetched) => state.sidebar.take((**fetched).clone()),
         Frame::Document(doc) => {
             let (title, link, markdown) = &**doc;
-            let body = crate::markdown::render(markdown, DOCUMENT_WIDTH);
+            let body = crate::markdown::render_spaced(markdown, DOCUMENT_WIDTH);
             state.panel = Some(crate::panel::document(title, link, body));
         }
         Frame::Poll { usage, title } => {
@@ -3980,7 +4058,8 @@ fn draws_immediately(actions: &[Action]) -> bool {
 /// terminal. That is what "it flickers while I type with the agent working" was (2026-09-15). The
 /// frame is asked for when the breath steps instead — see `transcript::BREATH_STEPS`.
 fn tick_draws_for_the_breath(state: &State, last_step: u64) -> bool {
-    state.running && crate::widgets::transcript::breath_step(state.breath_ms()) != last_step
+    (state.running || state.subagent_running || state.timeline.is_pending())
+        && crate::widgets::transcript::breath_step(state.breath_ms()) != last_step
 }
 
 /// The second the enrolment window's countdown shows, `None` with no window up.
@@ -3999,9 +4078,10 @@ fn enroll_second(state: &State) -> Option<u64> {
 /// then and not on the fifty-nine ticks in between.
 fn picker_dot_moved(state: &State, last_blink: bool) -> bool {
     crate::widgets::activity::blink_on(state.blink_ms()) != last_blink
-        && state.picker.as_ref().is_some_and(|p| {
-            p.rows.iter().any(|r| r.status == Some(crate::picker::ThreadStatus::Running))
-        })
+        && (state.subagent_running
+            || state.picker.as_ref().is_some_and(|p| {
+                p.rows.iter().any(|r| r.status == Some(crate::picker::ThreadStatus::Running))
+            }))
 }
 
 /// How often usage and title are asked for again. Asking every frame would hammer the server.
@@ -4155,7 +4235,13 @@ fn copy_out(state: &mut State) {
 fn clipboard_key(state: &mut State, action: &Action, tx: &mpsc::UnboundedSender<AppMsg>) {
     match action {
         Action::Copy => {
-            let said = match &state.selection {
+            // The words held, or failing that the ones under the highlight now (`highlighted`).
+            let under = state
+                .drag
+                .filter(|d| !d.is_click())
+                .map(|d| state.selected_text(&d))
+                .filter(|t| !t.trim().is_empty());
+            let said = match &state.selection.clone().or(under) {
                 None => state.lang.nothing_selected(),
                 Some(text) if crate::clipboard::export(text, state.caps.osc52) => {
                     state.lang.copied()
@@ -4176,9 +4262,13 @@ fn clipboard_key(state: &mut State, action: &Action, tx: &mpsc::UnboundedSender<
         Action::PasteClipboard => {
             let (tx, lang) = (tx.clone(), state.lang);
             tokio::task::spawn_blocking(move || {
-                let action = match crate::clipboard::read() {
-                    Some(text) => Action::Paste(paste_text(&text)),
-                    None => Action::Frame(Frame::Notice(lang.paste_not_read().to_string())),
+                // **A picture first**: asked for text, a clipboard holding one hands over nothing.
+                let action = match crate::clipboard::read_image() {
+                    Some(image) => Action::AttachImage(image),
+                    None => match crate::clipboard::read() {
+                        Some(text) => Action::Paste(paste_text(&text)),
+                        None => Action::Frame(Frame::Notice(lang.paste_not_read().to_string())),
+                    },
                 };
                 let _ = tx.send((None, action));
             });
@@ -4218,10 +4308,21 @@ const DOCUMENT_WIDTH: u16 = 76;
 fn open_target(
     state: &mut State,
     url: &str,
+    project: Option<&str>,
     api: &Arc<AttaccaApiClient>,
     peering: Option<&crate::peering::Peering>,
     tx: &mpsc::UnboundedSender<(Option<Origin>, Action)>,
 ) {
+    if let Some(path) = url.strip_prefix(crate::markdown::DOC_SCHEME) {
+        return open_doc(state, path, project, api, tx);
+    }
+    if url == crate::widgets::TODOS_LINK {
+        state.todos_open = !state.todos_open;
+        return;
+    }
+    if let Some(child) = url.strip_prefix(crate::widgets::SUBAGENT_LINK) {
+        return open_subagent(state, child, api, tx);
+    }
     match (url.strip_prefix(crate::widgets::ARTIFACT_LINK), peering) {
         (Some(id), Some(peering)) => open_artifact(state, id, api, peering, tx),
         _ => open_link(state, url),
@@ -4277,6 +4378,63 @@ fn open_artifact(
         if let Some(frame) = frame {
             let _ = tx.send((None, Action::Frame(frame)));
         }
+    });
+}
+
+/// A subagent's chat, read in a window: what it was asked, what it did, what it said (user
+/// decision, 2026-12-05).
+// shortcut: a snapshot — a subagent still running is not followed live; open it again to see more.
+fn open_subagent(
+    state: &mut State,
+    child: &str,
+    api: &Arc<AttaccaApiClient>,
+    tx: &mpsc::UnboundedSender<(Option<Origin>, Action)>,
+) {
+    let title = crate::sidebar::subagents(state.timeline.items())
+        .into_iter()
+        .find(|s| s.child == child)
+        .map(|s| s.name().to_string())
+        .unwrap_or_else(|| state.lang.sidebar_subagents().to_string());
+    let (api, tx, lang, child) = (Arc::clone(api), tx.clone(), state.lang, child.to_string());
+    tokio::spawn(async move {
+        let frame = match crate::conn::history(&api, &child).await {
+            Ok(events) => Frame::Document(Box::new((
+                title,
+                lang.subagent_chat().to_string(),
+                crate::event::transcript_markdown(&events),
+            ))),
+            Err(e) => Frame::Notice(format!("{e:#}")),
+        };
+        let _ = tx.send((None, Action::Frame(frame)));
+    });
+}
+
+/// A project document (`docs/journal/….md`) read from attacca and shown in the document panel
+/// (user decision, 2026-12-05). It lives in the project the session is in, never on this computer.
+fn open_doc(
+    state: &mut State,
+    path: &str,
+    project: Option<&str>,
+    api: &Arc<AttaccaApiClient>,
+    tx: &mpsc::UnboundedSender<(Option<Origin>, Action)>,
+) {
+    let Some(project) = project else {
+        return state.set_status(state.lang.doc_not_read(path));
+    };
+    let (api, tx, lang) = (Arc::clone(api), tx.clone(), state.lang);
+    let (project, path) = (project.to_string(), path.to_string());
+    tokio::spawn(async move {
+        let frame = match api.docs_read(project, path.clone()).await {
+            Ok(doc) => {
+                let name = doc.path.rsplit('/').next().unwrap_or(&doc.path).to_string();
+                Frame::Document(Box::new((name, doc.path, doc.content)))
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, path, "could not read a project document");
+                Frame::Notice(lang.doc_not_read(&path))
+            }
+        };
+        let _ = tx.send((None, Action::Frame(frame)));
     });
 }
 
@@ -4517,6 +4675,11 @@ fn mouse_actions(state: &State, m: crossterm::event::MouseEvent) -> Vec<Action> 
         MouseEventKind::ScrollUp => vec![Action::Wheel(1)],
         MouseEventKind::ScrollDown => vec![Action::Wheel(-1)],
         MouseEventKind::Down(MouseButton::Left) => {
+            if let Some(l) = state.pull_link.as_ref().filter(|l| {
+                l.row == m.row && (l.start..l.end).contains(&m.column) && !l.url.is_empty()
+            }) {
+                return vec![Action::OpenLink(l.url.clone())];
+            }
             // **A Ctrl+click opens a link instead of starting a drag.** The terminal is expected
             // to open OSC 8 hyperlinks on Ctrl+click — but with mouse capture on, Alacritty
             // forwards the click to the app rather than opening it (alacritty#8129). Opening it
@@ -5282,7 +5445,9 @@ async fn run_inner(
                         }
                     }
                     TermEvent::Paste(text) => {
-                        apply(&mut state, &Action::Paste(paste_text(&text)));
+                        for action in pasted(&text) {
+                            apply(&mut state, &action);
+                        }
                     }
                     // **This screen is selectable too.** Dropping mouse events here left the
                     // enrolment window — the one thing on it worth copying — impossible to drag
@@ -5552,7 +5717,7 @@ async fn run_inner(
                     // A paste is not a key — it goes in as one chunk, not split on Enter.
                     TermEvent::Paste(text) => {
                         seen_paste = true;
-                        vec![Action::Paste(paste_text(&text))]
+                        pasted(&text)
                     }
                     // **The click that gave the window focus back is not a click in the app.**
                     // On Windows the activating click is delivered to us as well, and a press
@@ -5614,7 +5779,7 @@ async fn run_inner(
                         // I/O, so it happens here — `apply` ignores the action. Spawned so
                         // the loop is not blocked on the browser.
                         Action::OpenLink(url) => {
-                            open_target(&mut state, url, &api, peering.as_ref(), &tx)
+                            open_target(&mut state, url, session.project(), &api, peering.as_ref(), &tx)
                         }
                         // **The list opens empty and fills itself.** Fetching it here would
                         // hold keys and drawing until the server answered, so the box goes up
@@ -5708,7 +5873,7 @@ async fn run_inner(
                     if matches!(action, Action::Release) {
                         copy_out(&mut state);
                         if let Some(url) = state.link_out.take() {
-                            open_target(&mut state, &url, &api, peering.as_ref(), &tx);
+                            open_target(&mut state, &url, session.project(), &api, peering.as_ref(), &tx);
                         }
                     }
 
@@ -7897,14 +8062,16 @@ async fn flush_queue(
     }
     let agent_id = agent_id.as_str();
     while let Some(text) = state.queued.first().cloned() {
-        match send(api, session, agent_id, &text, state.last_cursor, state.mode, tx).await {
+        match send(api, session, agent_id, &text, state, tx).await {
             Ok(()) => {
                 state.queued.remove(0);
+                state.images.retain(|(marker, _)| !text.contains(marker.as_str()));
                 // **A held message goes up when it really goes out, not when it was typed.**
                 // Until then it is still editable — ↑ pulls it back out of the queue — and an
                 // echo left behind by a message that was pulled back would be a line nobody
                 // ever sent. The same rule `remember_sent` follows on the next line.
                 state.timeline.echo(text.as_str());
+                state.start_sending();
                 state.remember_sent(&text);
             }
             Err(e) => {
@@ -7959,8 +8126,9 @@ async fn deliver(
         state.unsend(text, why);
         return;
     }
-    if let Err(e) = send(api, session, agent_id, text, state.last_cursor, state.mode, tx).await {
-        state.unsend(text, e.to_string());
+    match send(api, session, agent_id, text, state, tx).await {
+        Ok(()) => state.images.retain(|(marker, _)| !text.contains(marker.as_str())),
+        Err(e) => state.unsend(text, e.to_string()),
     }
     // **Level now, not on the next tick**: a Shift+Tab in between would change the mode of a
     // conversation that already exists.
@@ -7995,17 +8163,19 @@ async fn send(
     session: &mut Session,
     agent_id: &str,
     text: &str,
-    after: Option<i64>,
-    mode: Mode,
+    state: &State,
     tx: &mpsc::UnboundedSender<AppMsg>,
 ) -> anyhow::Result<()> {
-    let opened = session.open_for(api, agent_id, text, mode).await?;
+    // The pictures whose markers the text still holds go with it (`pasted`).
+    let data = crate::pasted::datums(&state.images, text);
+    let after = state.last_cursor;
+    let opened = session.open_for(api, agent_id, text, state.mode, &data).await?;
     let id = opened.id;
     // **For jobs and works the opening request already consumed the first message**
     // (`ZNewJob::message`). Sending again here puts the same words in twice, and the job
     // reads that as a new instruction.
     if !opened.sent {
-        crate::conn::within(api, api.send_message(id.clone(), text.to_string(), vec![]))
+        crate::conn::within(api, api.send_message(id.clone(), text.to_string(), data))
             .await
             .map_err(|e| anyhow::anyhow!(crate::lang::current().send_failed(&e.to_string())))?;
     }
@@ -9884,42 +10054,22 @@ mod tests {
         assert!(s.todos.is_empty(), "{:?}", s.todos.items());
     }
 
+    /// **A click on the sidebar's blank space does nothing to the conversation beside it**
+    /// (reported 2026-12-05): it folded the row at the same height.
     #[test]
-    fn ctrl_t_unfolds_the_plan_and_folds_it_again() {
-        let s = state();
-        assert_eq!(
-            on_key(&s, key(KeyCode::Char('t'), KeyModifiers::CONTROL)),
-            vec![Action::ToggleTodos]
-        );
-        let mut s = s;
-        assert!(!s.todos_open, "it starts folded");
-        apply(&mut s, &Action::ToggleTodos);
-        assert!(s.todos_open);
-        apply(&mut s, &Action::ToggleTodos);
-        assert!(!s.todos_open);
-    }
-
-    /// **Clicking the activity line opens the plan** — the count is right there, and reaching for
-    /// a key to see what it counts is a step too many.
-    #[test]
-    fn clicking_the_line_that_counts_the_plan_opens_it() {
+    fn a_click_on_the_sidebar_is_not_a_click_on_the_conversation() {
         let mut s = state();
-        apply(&mut s, &todo_added(1, "t1", "할 일"));
-        s.activity_row = Some(9);
-        apply(&mut s, &Action::Press(4, 9));
+        s.sidebar_area = Some(ratatui::layout::Rect { x: 80, y: 0, width: 33, height: 20 });
+        s.timeline.upsert(crate::event::Entry {
+            id: None,
+            seq: 1,
+            kind: crate::event::EntryKind::Agent("hello".into()),
+        });
+        let before = s.folds.clone();
+        apply(&mut s, &Action::Press(90, 3));
         apply(&mut s, &Action::Release);
-        assert!(s.todos_open, "a click on the activity line must open the plan");
-    }
-
-    /// **With no plan that line is ordinary text.** Taking the click there would cost the ability
-    /// to select it, and open nothing in return.
-    #[test]
-    fn clicking_that_line_with_no_plan_takes_nothing() {
-        let mut s = state();
-        s.activity_row = Some(9);
-        apply(&mut s, &Action::Press(4, 9));
-        apply(&mut s, &Action::Release);
-        assert!(!s.todos_open);
+        assert_eq!(s.folds, before, "a fold moved");
+        assert!(s.drag.is_none());
     }
 
     /// The position for resuming must not be lost.
@@ -9984,6 +10134,20 @@ mod tests {
     /// node laid out while its body left, and that was the version that smeared a fade over the
     /// whole screen — drawing lines the layout had dropped and putting them back. Closing now just
     /// snaps shut: the fold flips, nothing is drawn for it, and the screen goes quiet at once.
+    /// Opening a fold at the bottom lets go of the bottom, so the clicked line stays where it was
+    /// and the body opens below it.
+    #[test]
+    fn opening_a_fold_keeps_the_view_where_it_is() {
+        let mut s = state();
+        s.scroll.on_content(100, 10);
+        let top = s.scroll.top;
+        s.view_open.insert(7, false);
+        s.flip_fold(7);
+        assert!(!s.scroll.stick, "the view still follows the bottom");
+        s.scroll.on_content(140, 10);
+        assert_eq!(s.scroll.top, top, "opening slid the view");
+    }
+
     #[test]
     fn closing_a_fold_snaps_it_shut_without_a_fade() {
         let mut s = state();
@@ -10187,8 +10351,7 @@ mod tests {
         assert_eq!(s.scroll.top, 87);
     }
 
-    /// **Ctrl+C over a selection copies, and the press after it is the quit again** — the copy
-    /// drops the highlight. A terminal without the kitty protocol sends `Ctrl+Shift+C` as this
+    /// **Ctrl+C over a selection copies, again and again, until the highlight goes.** A terminal without the kitty protocol sends `Ctrl+Shift+C` as this
     /// very key, which is how reaching for the terminal's copy closed the window (issue #55).
     #[test]
     fn ctrl_c_copies_a_selection_before_it_quits() {
@@ -10198,9 +10361,98 @@ mod tests {
         let c = key(KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert_eq!(on_key(&s, c), vec![Action::Copy]);
         apply(&mut s, &Action::Copy);
-        assert!(s.selection.is_none(), "the highlight outlived its copy");
         assert!(!s.quit_pending(), "a copy counted towards the quit");
+        // **The highlight stays**, so a second Ctrl+C copies again rather than wiping a draft.
+        assert_eq!(on_key(&s, c), vec![Action::Copy]);
+        apply(&mut s, &Action::ClearSelection);
         assert_eq!(on_key(&s, c), vec![Action::ArmQuit]);
+    }
+
+    /// **A message on its way says so under it until its turn answers** (user decision,
+    /// 2026-12-05): the server's copy of the message is not an answer, the agent thinking is; a
+    /// send that failed takes it down too.
+    #[test]
+    fn a_message_on_its_way_says_so_until_its_turn_answers() {
+        let mut s = state();
+        s.connected = true;
+        apply(&mut s, &Action::Submit("hello".into()));
+        let pending = |s: &mut State| {
+            s.timeline.items().iter().any(|i| matches!(i, crate::timeline::Item::Pending { .. }))
+        };
+        assert!(pending(&mut s), "{:?}", s.timeline.items());
+        let event = |seq, kind| Frame::Event {
+            cursor: seq,
+            entry: Some(crate::event::Entry { id: None, seq, kind }),
+            todo: None,
+            plan: None,
+        };
+        apply(&mut s, &Action::Frame(event(1, crate::event::EntryKind::User("hello".into()))));
+        assert!(pending(&mut s), "the message's own copy is not an answer");
+        let thinking = crate::event::EntryKind::Thinking { title: None, text: "hm".into() };
+        apply(&mut s, &Action::Frame(event(2, thinking)));
+        assert!(!pending(&mut s));
+
+        apply(&mut s, &Action::Submit("again".into()));
+        s.unsend("again", "down".into());
+        assert!(!pending(&mut s), "a failed send left it up");
+    }
+
+    /// **A highlight on screen means Ctrl+C copies, even when the words under it were lost**
+    /// (reported 2026-12-05): a redraw that read only blanks under it left `selection` empty, and
+    /// the draft was wiped while the highlight stayed.
+    #[test]
+    fn ctrl_c_over_a_visible_highlight_never_wipes_the_draft() {
+        let mut s = state();
+        s.input.insert_str("반쯤 쓴 말");
+        s.drag = Some(crate::selection::Drag { from: (2, 0), to: (3, 10) });
+        s.selection = None;
+        let c = key(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(on_key(&s, c), vec![Action::Copy]);
+        apply(&mut s, &Action::Copy);
+        assert_eq!(s.input.text, "반쯤 쓴 말");
+        assert_eq!(on_key(&s, c), vec![Action::Copy], "the highlight is still up");
+        // A click is not a highlight.
+        s.drag = Some(crate::selection::Drag { from: (2, 4), to: (2, 4) });
+        assert_eq!(on_key(&s, c), vec![Action::ClearDraft]);
+    }
+
+    /// **Ctrl+C over a typed draft wipes it** (user decision, 2026-12-05); a selection still
+    /// copies first, and with nothing typed the next press is the quit.
+    #[test]
+    fn ctrl_c_wipes_a_draft_before_it_quits() {
+        let mut s = state();
+        s.input.insert_str("반쯤 쓴 말");
+        let c = key(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        s.selection = Some("고른 것".into());
+        assert_eq!(on_key(&s, c), vec![Action::Copy], "a selection copies first");
+        s.selection = None;
+        assert_eq!(on_key(&s, c), vec![Action::ClearDraft]);
+        apply(&mut s, &Action::ClearDraft);
+        assert!(s.input.text.is_empty(), "the draft survived");
+        assert_eq!(on_key(&s, c), vec![Action::ArmQuit]);
+    }
+
+    /// **A picture goes into the draft as a marker** and waits for the message that holds it; one
+    /// too big for the gateway is refused out loud, not dropped.
+    #[test]
+    fn a_pasted_picture_is_a_marker_in_the_draft() {
+        let mut s = state();
+        s.lang = crate::lang::Lang::En;
+        let image = |len: usize| crate::pasted::Image {
+            name: "shot.png".into(),
+            media_type: "image/png".into(),
+            bytes: vec![0; len],
+        };
+        s.input.insert_str("see ");
+        apply(&mut s, &Action::AttachImage(image(3)));
+        apply(&mut s, &Action::AttachImage(image(3)));
+        assert_eq!(s.input.text, "see [Image #1][Image #2]");
+        assert_eq!(s.images.len(), 2);
+        assert_eq!(crate::pasted::datums(&s.images, "see [Image #2]").len(), 1);
+
+        apply(&mut s, &Action::AttachImage(image(zyris::INLINE_BLOB_MAX + 1)));
+        assert_eq!(s.images.len(), 2, "an oversized picture was kept");
+        assert!(!s.input.text.contains("#3"), "{}", s.input.text);
     }
 
     /// **Ctrl+Shift+C never quits**, selection or not, behind any window, and in either case the
@@ -12569,8 +12821,9 @@ mod interaction {
         let mut s = state();
         press(&mut s, KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert!(s.quit_pending());
-        press(&mut s, KeyCode::Char('x'), KeyModifiers::NONE);
-        assert!(!s.quit_pending(), "typing did not disarm it");
+        // A key that types nothing: with a draft, Ctrl+C would wipe it instead (2026-12-05).
+        press(&mut s, KeyCode::Left, KeyModifiers::NONE);
+        assert!(!s.quit_pending(), "a key did not disarm it");
         assert_eq!(
             on_key(&s, key(KeyCode::Char('c'), KeyModifiers::CONTROL)),
             vec![Action::ArmQuit]
@@ -12593,7 +12846,8 @@ mod interaction {
             since: Instant::now(),
             session: None,
         });
-        type_in(&mut s, "half a thought");
+        // A typed draft is wiped by Ctrl+C before any quit (2026-12-05); a held one is not.
+        s.queued.push("half a thought".into());
         press(&mut s, KeyCode::Char('c'), KeyModifiers::CONTROL);
         let (_, text, _) = crate::widgets::activity::parts(&s);
         assert!(text.contains("1 running job"), "{text}");

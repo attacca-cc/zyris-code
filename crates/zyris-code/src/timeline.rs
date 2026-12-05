@@ -136,6 +136,16 @@ pub enum Item {
         /// still working** — the event arrives again, updated in place, when it ends.
         status: crate::event::SubagentStatus,
         summary: String,
+        /// Its chat's title; empty when the server sent none.
+        title: String,
+        /// Its chat's id; empty from a server that sent none.
+        child: String,
+    },
+    /// A message on its way: sent, and nothing of its turn back yet (user decision, 2026-12-05:
+    /// "메시지를 보내는 중…" until the agent is seen thinking). Always last.
+    Pending {
+        seq: i64,
+        text: String,
     },
     /// What the agent asked. It stands **outside**, not inside the work card — it's something to answer.
     Question {
@@ -185,7 +195,8 @@ impl Item {
             | Item::Subagent { seq, .. }
             | Item::System { seq, .. }
             | Item::Report { seq, .. }
-            | Item::Question { seq, .. } => *seq,
+            | Item::Question { seq, .. }
+            | Item::Pending { seq, .. } => *seq,
         }
     }
 }
@@ -222,6 +233,9 @@ pub struct Timeline {
     /// turn and one that ran its course end the same way on the wire, so the one fact that tells
     /// them apart lives here until `items` stamps it onto the card (`mark_stopped`).
     stopped: Option<i64>,
+    /// "Sending your message…", while a message is out and nothing of its turn has come back
+    /// (`State::start_sending`). Drawn last, under the message.
+    pending: Option<String>,
 }
 
 /// A snippet of answer text that streamed in.
@@ -333,6 +347,19 @@ impl Timeline {
     /// **The card that was open is the last one.** A turn's working gathers into one card
     /// (`merge_adjacent_cards`) and the live one is at the end (`rows::live_card`), so the last
     /// card is the stretch the stop landed on.
+    /// Puts up or takes down the row that says a message is on its way (`Item::Pending`).
+    pub fn set_pending(&mut self, text: Option<String>) {
+        if self.pending != text {
+            self.pending = text;
+            self.dirty = true;
+        }
+    }
+
+    /// Whether that row is up.
+    pub fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub fn mark_stopped(&mut self) {
         let card = self.items().iter().rev().find_map(|item| match item {
             Item::Work { seq, .. } => Some(*seq),
@@ -424,6 +451,9 @@ impl Timeline {
     pub fn items(&mut self) -> &[Item] {
         if self.dirty {
             self.cache = self.build();
+            if let Some(text) = &self.pending {
+                self.cache.push(Item::Pending { seq: i64::MAX, text: text.clone() });
+            }
             // **The stop is laid on here, and only here.** A card is opened in several places
             // inside the build, and one added later must not be able to forget the mark — see
             // `mark_stopped` for what it means.
@@ -493,8 +523,18 @@ impl Timeline {
                     open_work = None;
                     out.push(Item::Error { seq, message: message.clone() });
                 }
-                EntryKind::Subagent { status, summary } => {
-                    out.push(Item::Subagent { seq, status: *status, summary: summary.clone() });
+                EntryKind::Subagent { status, summary, title, child } => {
+                    // **A subagent's answer is a message, so it closes the stretch of working**
+                    // (user decision, 2026-12-05): the reasoning after it — waiting on it, using
+                    // it — opens a card of its own below it, in the order it happened.
+                    open_work = None;
+                    out.push(Item::Subagent {
+                        seq,
+                        status: *status,
+                        summary: summary.clone(),
+                        title: title.clone(),
+                        child: child.clone(),
+                    });
                 }
                 EntryKind::Question { steps, answered } => {
                     // A question must not be buried in a card. Close the run and stand it outside.
@@ -1436,6 +1476,33 @@ mod tests {
                 detail: crate::tool_view::Detail::None,
             },
         )
+    }
+
+    /// **A subagent's answer cuts the card**: the reasoning before it, the answer, then the
+    /// reasoning after it in a card of its own — in the order it happened.
+    #[test]
+    fn a_subagent_answer_stands_between_two_cards() {
+        let mut t = Timeline::new();
+        let think =
+            |seq, text: &str| e(seq, EntryKind::Thinking { title: None, text: text.into() });
+        t.upsert(think(1, "찾는 중"));
+        t.upsert(tool_at(2, "delegate_to_subagent", "a"));
+        t.upsert(e(
+            3,
+            EntryKind::Subagent {
+                status: crate::event::SubagentStatus::Completed,
+                summary: "결과".into(),
+                title: String::new(),
+                child: String::new(),
+            },
+        ));
+        t.upsert(think(4, "대기 중"));
+        t.upsert(tool_at(5, "subagent_wait", ""));
+        let got = shape(&mut t);
+        assert_eq!(got.len(), 3, "{got:#?}");
+        assert!(got[0].starts_with("card[") && got[0].contains("delegate_to_subagent"), "{got:#?}");
+        assert!(got[1].starts_with("Subagent"), "{got:#?}");
+        assert!(got[2].contains("think 대기 중") && got[2].contains("subagent_wait"), "{got:#?}");
     }
 
     /// The shape of the items, for asserting on a whole build at once.

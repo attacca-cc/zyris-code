@@ -167,6 +167,11 @@ impl Palette {
         self.pick((0x2a, 0x20, 0x1a), (0xf0, 0xe6, 0xd8))
     }
 
+    pub fn sidebar_bg(self) -> Color {
+        // A neutral lift just off the ground: not the person's brown, not the selection's blue.
+        self.pick((0x1a, 0x18, 0x16), (0xf0, 0xed, 0xe8))
+    }
+
     pub fn selection_bg(self) -> Color {
         // **Not the person's band.** The drag wash is the only background in this app that is not
         // the brand's warm brown, and that is the point: the person's own message wears that brown
@@ -343,6 +348,13 @@ fn hex(text: &str) -> Option<Color> {
 /// where I spoke" signal.
 pub fn user_bg() -> Color {
     selected().user_bg()
+}
+
+/// The sidebar's ground. **What sets the column apart from the conversation** once it lost its
+/// dividing line to the boxes around its sections (user decision, 2026-12-05) — faint, so the
+/// boxes and their words still carry it.
+pub fn sidebar_bg() -> Color {
+    selected().sidebar_bg()
 }
 
 /// The wash painted over the cells a mouse drag has selected.

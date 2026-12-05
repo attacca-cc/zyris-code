@@ -2,9 +2,8 @@
 //!
 //! ```text
 //! │   (conversation)                    │
-//! │ ● working… (2/5)           Esc stop │ what's happening now
-//! │   ● 1. read the failing test        │ the plan — only while unfolded (Ctrl+T, or a click above)
-//! ├─ ~/zyris-code · * main +2 ~1 ───────┤ where tools run, and what git says (`repo::spans`)
+//! ├─ ~/zyris-code · * main +2 ~1 ── Esc stop ┤ where tools run, what git says (`repo::spans`),
+//! │                                     │ and at its end a notice or `Esc stop` (`activity::note`)
 //! │ > input                             │ input box (grows with content)
 //! ├─────────────────────────────────────┤
 //! │ base·Main Agent  · 크레딧 5% · 컨텍스트 66% (132.8k/200k) · 총 토큰 11.4M │ bottom bar — usage on the right
@@ -38,6 +37,8 @@ pub mod plan;
 mod sidebar;
 /// The scheme of an artifact row's link in the sidebar.
 pub use sidebar::SCHEME as ARTIFACT_LINK;
+pub use sidebar::SUBAGENT_SCHEME as SUBAGENT_LINK;
+pub use sidebar::TODOS_LINK;
 /// Public for the same reason as `activity` — `left_spans` is the pure seam tests read the
 /// bottom bar through.
 pub mod status;
@@ -60,6 +61,10 @@ use crate::selection;
 
 pub fn draw(frame: &mut Frame, state: &mut State) {
     let full = frame.area();
+    TOP_OVERLAY.with(|o| o.set(None));
+    state.subagent_running = crate::sidebar::subagents(state.timeline.items())
+        .iter()
+        .any(|s| s.status == crate::event::SubagentStatus::Running);
 
     // The sidebar, when there is one, is carved out of the conversation's rows below.
     let area = full;
@@ -73,19 +78,17 @@ pub fn draw(frame: &mut Frame, state: &mut State) {
     } else {
         state.input.height(area.width.saturating_sub(2)).min((area.height / 2).max(1)).max(1)
     };
-    // **The unfolded plan takes from the conversation, never from the input.** It sits directly
-    // under the line whose count it explains, and is capped at a third of the screen — a plan of
-    // twenty tasks must not push what is being read off the top.
-    let todo_h = todos::height(state, (area.height / 3).max(1));
-    // **The plan takes from the conversation too, and no more than half of it.** It is pages long
+    // **The plan takes from the conversation, and no more than half of it.** It is pages long
     // and the reply to it is typed, so it must never eat the input's rows — see `plan::height`.
-    let plan_h = plan::height(state, (area.height / 2).saturating_sub(todo_h));
+    //
+    // **No activity line and no todo list here** (user decision, 2026-12-05): the conversation
+    // and the sidebar take those rows, the todos live in the sidebar, and what the activity line
+    // said that must not be missed is at the end of the folder line (`activity::note`).
+    let plan_h = plan::height(state, area.height / 2);
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Min(1),              // conversation
-            Constraint::Length(1),           // what's happening now
-            Constraint::Length(todo_h),      // the todo list, when it is unfolded
             Constraint::Length(plan_h),      // a plan waiting to be approved
             Constraint::Length(input_h + 1), // divider + input box
             Constraint::Length(1),           // divider
@@ -98,42 +101,40 @@ pub fn draw(frame: &mut Frame, state: &mut State) {
     state.screen_links.clear();
     // **The sidebar takes its columns from the conversation, never from the input** — and only
     // when there is something in it and room for both (`widgets::sidebar`).
-    let talk = if sidebar::shown(state, chunks[0].width) {
+    let (talk, side) = if sidebar::shown(state, chunks[0].width) {
         let [talk, side] =
             Layout::horizontal([Constraint::Min(1), Constraint::Length(sidebar::WIDTH)])
                 .areas(chunks[0]);
         sidebar::draw(frame, side, state);
-        talk
+        state.sidebar_area = Some(side);
+        (talk, Some(side))
     } else {
-        chunks[0]
+        state.sidebar_area = None;
+        (chunks[0], None)
     };
     transcript::draw(frame, talk, state);
     mark_transcript_links(frame, state);
-    // A click on this row opens the plan, and `apply` is pure — so where it landed is written
-    // down here.
-    state.activity_row = Some(chunks[1].y);
-    activity::draw(frame, chunks[1], state);
-    todos::draw(frame, chunks[2], state);
-    plan::draw(frame, chunks[3], state);
+    plan::draw(frame, chunks[1], state);
     state.ask_area = None;
     let placed = match &state.asking {
         Some((_, a)) => {
             // Moving a click to a row requires knowing this area.
-            state.ask_area = Some(chunks[4]);
-            ask::draw(frame, chunks[4], a, state.lang)
+            state.ask_area = Some(chunks[2]);
+            ask::draw(frame, chunks[2], a, state.lang)
         }
-        None => input::draw(frame, chunks[4], state),
+        None => input::draw(frame, chunks[2], state),
     };
+    state.pull_link = pull_link(state, chunks[2]);
     // **Something always gets the cursor.** A frame that asks for no position makes ratatui hide
     // it, and it stays hidden until some later frame asks — so a surface with no field of its own
     // (a question card being chosen from rather than typed into) used to leave the cursor nowhere
     // at all, and that is also where the input method wants to compose. The input and the card
     // hand their own place back; this is the one place that puts it on the screen.
     if !placed {
-        frame.set_cursor_position((area.x, chunks[4].y));
+        frame.set_cursor_position((area.x, chunks[2].y));
     }
-    input::rule(frame, chunks[5]);
-    status::draw(frame, chunks[6], state);
+    input::rule(frame, chunks[3]);
+    status::draw(frame, chunks[4], state);
 
     // The picker overlaps at the very top — while it is open, that is the current task.
     //
@@ -253,7 +254,10 @@ pub fn draw(frame: &mut Frame, state: &mut State) {
     // text starts is a question about the row, and the answer decides which cells get colour.
     // Backgrounds do not reach this — `screen_rows` reads symbols — so nothing here sees the
     // colour that is about to be laid over it.
-    state.screen = screen_rows(frame.buffer_mut());
+    // **A window laid over everything is where a drag stays** (user decision, 2026-12-05): what
+    // is behind it cannot be read, so neither colour nor copy reaches past it.
+    let over = TOP_OVERLAY.with(std::cell::Cell::get);
+    state.screen = screen_rows(frame.buffer_mut(), side, over);
 
     // **While the button is down, the anchor follows its line and the far end stays under the
     // pointer.** Which line is at the top is only settled by drawing, so this is where the anchor
@@ -305,7 +309,14 @@ pub fn draw(frame: &mut Frame, state: &mut State) {
         // same slot as the terminal's own, so the drag would highlight nothing.
         let reverse = state.caps.colours.reduced();
         for (y, from, to) in selection::row_spans(&drag, area.width, band, moved) {
-            let from = from.max(selection::start_of(&body, y as usize) as u16);
+            let Some((lo, hi)) = reach(side, over, area.width, y) else { continue };
+            let from = from.max(selection::start_of(&body, y as usize) as u16).max(lo);
+            let mut to = to.min(hi);
+            // A box's right wall is not text, and the highlight says what a copy takes.
+            if selection::boxed(&body, y as usize) {
+                let row = state.screen.get(y as usize).map_or(0, |r| selection::text_end(r));
+                to = to.min(row as u16);
+            }
             for x in from..to {
                 let idx = y as usize * width + x as usize;
                 if let Some(cell) = cells.get_mut(idx) {
@@ -387,8 +398,11 @@ fn inject_links(frame: &mut Frame, state: &State) -> Vec<crate::app::ScreenLink>
             // each has to open its own link — so a very long one is not sent at all. A 2 KB signed
             // URL on a 40-cell link was 80 KB on every full repaint; left as underlined text, it
             // still opens on Ctrl+click through `open_url`.
-            let open = (state.caps.hyperlinks && link.url.len() <= OSC8_URL_MAX)
-                .then(|| format!("\x1b]8;;{}\x1b\\", link.url));
+            // Only a web address goes to the terminal; `doc:` is the app's to open.
+            let open = (state.caps.hyperlinks
+                && link.url.len() <= OSC8_URL_MAX
+                && crate::markdown::safe_url(&link.url).is_some())
+            .then(|| format!("\x1b]8;;{}\x1b\\", link.url));
             let mut col = link.start;
             let mut run_start = None;
             let mut run_end = 0;
@@ -469,11 +483,67 @@ fn mark_transcript_links(frame: &mut Frame, state: &State) {
 
 /// The visible text of the frame, one row per screen line. Mouse selection reads from this —
 /// dragging anywhere extracts what the cursor covers.
-fn screen_rows(buffer: &ratatui::buffer::Buffer) -> Vec<String> {
+/// Where a drag stops on row `y`: the sidebar's first column on its rows, past the screen elsewhere.
+/// **A selection is the conversation's text** ‒ the sidebar is neither washed nor copied with it.
+/// Where the strip drew the pull request's number, so a click there can open it. The same spans
+/// `input::draw` laid out, measured the same way.
+fn pull_link(state: &State, area: Rect) -> Option<crate::app::ScreenLink> {
+    let pull = state.pull.as_ref().filter(|_| state.asking.is_none())?;
+    let number = format!("#{}", pull.number);
+    let spans = crate::repo::spans(
+        input::strip_width(state, area.width),
+        &state.cwd,
+        state.home.as_deref(),
+        state.repo.as_ref(),
+        Some(pull),
+    );
+    let mut x = area.x;
+    spans.iter().find_map(|s| {
+        let start = x;
+        x += display_width(&s.content) as u16;
+        (s.content == number).then(|| crate::app::ScreenLink {
+            row: area.y,
+            start,
+            end: x,
+            url: pull.url.clone(),
+        })
+    })
+}
+
+/// The columns a drag may reach on row `y`, `None` for a row it may not touch: inside the window
+/// laid over everything when one is up, otherwise everything left of the sidebar.
+fn reach(side: Option<Rect>, over: Option<Rect>, width: u16, y: u16) -> Option<(u16, u16)> {
+    match over {
+        Some(r) => (r.y..r.bottom()).contains(&y).then_some((r.x, r.right())),
+        None => Some((0, width.min(sidebar_edge(side, y)))),
+    }
+}
+
+thread_local! {
+    /// The inside of the last window `overlay` drew this frame — the topmost one.
+    static TOP_OVERLAY: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };
+}
+
+fn sidebar_edge(side: Option<Rect>, y: u16) -> u16 {
+    match side {
+        Some(r) if (r.y..r.bottom()).contains(&y) => r.x,
+        _ => u16::MAX,
+    }
+}
+
+fn screen_rows(
+    buffer: &ratatui::buffer::Buffer,
+    side: Option<Rect>,
+    over: Option<Rect>,
+) -> Vec<String> {
     let width = buffer.area.width as usize;
     let mut rows = vec![String::new(); buffer.area.height as usize];
     for (y, row) in rows.iter_mut().enumerate() {
-        let cells = &buffer.content[y * width..(y + 1) * width];
+        let Some((from, end)) = reach(side, over, buffer.area.width, y as u16) else { continue };
+        let (from, end) = (from as usize, (end as usize).min(width));
+        // Blanks up to where it may start, so the columns stay where they were drawn.
+        row.push_str(&" ".repeat(from));
+        let cells = &buffer.content[y * width + from..y * width + end.max(from)];
         let mut i = 0;
         while i < cells.len() {
             let sym = cells[i].symbol();
@@ -543,6 +613,7 @@ pub(crate) fn overlay(frame: &mut Frame, area: Rect, w: u16, h: u16, title: &str
         .title(Span::styled(format!(" {title} "), crate::theme::heading()));
     let inner = block.inner(box_area);
     frame.render_widget(block, box_area);
+    TOP_OVERLAY.with(|o| o.set(Some(inner)));
     inner
 }
 
@@ -587,5 +658,89 @@ mod tests {
         assert!(row(0).starts_with('┌') && row(0).ends_with('┐'), "{:?}", row(0));
         assert!(row(0).contains('…'), "{:?}", row(0));
         assert!(row(2).starts_with('└') && row(2).ends_with('┘'), "{:?}", row(2));
+    }
+
+    /// **A drag over a window laid on top stays inside it** (user decision, 2026-12-05): neither
+    /// the colour nor the copy reaches the conversation behind it.
+    #[test]
+    fn a_drag_over_a_window_stays_inside_it() {
+        let mut s = State::new();
+        for seq in 1..30 {
+            s.timeline.upsert(crate::event::Entry {
+                id: None,
+                seq,
+                kind: crate::event::EntryKind::Agent("behind ".repeat(20)),
+            });
+        }
+        s.panel = Some(crate::panel::document(
+            "doc",
+            "https://example.com/doc",
+            vec![ratatui::text::Line::from("inside the window")],
+        ));
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        term.draw(|f| draw(f, &mut s)).unwrap();
+        assert!(s.screen.iter().any(|r| r.contains("inside the window")), "{:#?}", s.screen);
+        assert!(s.screen.iter().all(|r| !r.contains("behind")), "{:#?}", s.screen);
+
+        crate::app::apply(&mut s, &crate::app::Action::Press(0, 0));
+        crate::app::apply(&mut s, &crate::app::Action::DragTo(99, 29));
+        term.draw(|f| draw(f, &mut s)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let washed = crate::theme::selection_bg();
+        assert_ne!(buf[(0, 15)].bg, washed, "the colour reached behind the window");
+        let copied = s.selection.clone().unwrap_or_default();
+        assert!(copied.contains("inside the window") && !copied.contains("behind"), "{copied:?}");
+    }
+
+    /// **A window's text has one blank inside each wall** (user decision, 2026-12-05).
+    #[test]
+    fn a_window_keeps_one_blank_inside_each_wall() {
+        let mut s = State::new();
+        let long = "x".repeat(60);
+        s.panel = Some(crate::panel::document(
+            "doc",
+            "https://e.com/d",
+            vec![ratatui::text::Line::from(long.clone())],
+        ));
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        term.draw(|f| draw(f, &mut s)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let row = (0..30)
+            .map(|y| (0..100).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>())
+            .find(|r| r.contains(&long))
+            .expect("the line is drawn");
+        assert!(row.contains(&format!("│ {long} │")), "{row:?}");
+
+        // A drag reaches the text and not the blanks either side of it.
+        let y = (0..30).find(|&y| s.screen[y].contains(&long)).unwrap() as u16;
+        let x = row.find(&long).map(|b| row[..b].chars().count()).unwrap() as u16;
+        crate::app::apply(&mut s, &crate::app::Action::Press(0, y));
+        crate::app::apply(&mut s, &crate::app::Action::DragTo(99, y));
+        term.draw(|f| draw(f, &mut s)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let washed = crate::theme::selection_bg();
+        assert_eq!(buf[(x, y)].bg, washed, "the text is not highlighted");
+        assert_ne!(buf[(x - 1, y)].bg, washed, "the left blank is highlighted");
+        assert_ne!(buf[(x + 60, y)].bg, washed, "the right blank is highlighted");
+    }
+
+    /// **The pull request's number is where a click opens it**, cell for cell as drawn.
+    #[test]
+    fn the_pull_requests_number_is_a_link_where_it_is_drawn() {
+        let mut s = State::new();
+        s.cwd = "/w".into();
+        s.pull = Some(crate::repo::Pull {
+            number: 53,
+            url: "https://github.com/o/r/pull/53".into(),
+            ..Default::default()
+        });
+        let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        term.draw(|f| draw(f, &mut s)).unwrap();
+        let link = s.pull_link.clone().expect("the number is on the strip");
+        let buf = term.backend().buffer().clone();
+        let cells: String =
+            (link.start..link.end).map(|x| buf[(x, link.row)].symbol().to_string()).collect();
+        assert_eq!(cells, "#53");
+        assert_eq!(link.url, "https://github.com/o/r/pull/53");
     }
 }

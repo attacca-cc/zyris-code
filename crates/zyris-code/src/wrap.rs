@@ -127,18 +127,42 @@ pub fn columns(text: &str, width: usize) -> Vec<String> {
             out.push(String::new());
             continue;
         }
-        let mut cur = String::new();
+        // **A break falls between words where it can** (user decision, 2026-12-05): after the
+        // last space that leaves the rest a line of its own, or beside a character of a script
+        // written without spaces. A word wider than the line is cut by column. Every character is
+        // kept, the space at a break included, and a line's own indent is never a place to break.
+        let mut cells: Vec<(&str, usize)> = Vec::new();
         let mut used = 0usize;
+        let indent = raw.len() - raw.trim_start().len();
+        let mut at_byte = 0usize;
+        // Where the line may break: the cell index the next line would start at.
+        let mut spot: Option<usize> = None;
         for g in raw.graphemes(true) {
             let cw = display_width(g);
-            if used + cw > limit {
-                out.push(std::mem::take(&mut cur));
-                used = 0;
+            let in_indent = at_byte < indent;
+            at_byte += g.len();
+            if used + cw > limit && !cells.is_empty() {
+                let rest = match spot.filter(|i| *i > 0) {
+                    Some(i) if cells[i..].iter().map(|c| c.1).sum::<usize>() + cw <= limit => {
+                        cells.split_off(i)
+                    }
+                    _ => Vec::new(),
+                };
+                out.push(cells.iter().map(|c| c.0).collect());
+                used = rest.iter().map(|c| c.1).sum();
+                cells = rest;
+                spot = None;
             }
-            cur.push_str(g);
+            if crate::markdown::breaks_anywhere(g) && !cells.is_empty() {
+                spot = Some(cells.len());
+            }
+            cells.push((g, cw));
             used += cw;
+            if (g == " " && !in_indent) || crate::markdown::breaks_anywhere(g) {
+                spot = Some(cells.len());
+            }
         }
-        out.push(cur);
+        out.push(cells.iter().map(|c| c.0).collect());
     }
     out
 }
@@ -312,6 +336,16 @@ fn is_marker(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **Raw text breaks between words too** (user decision, 2026-12-05), keeping every
+    /// character; a word wider than the line is still cut by column.
+    #[test]
+    fn columns_break_between_words() {
+        assert_eq!(columns("이것은 한글입니다.", 13), ["이것은 ", "한글입니다."]);
+        assert_eq!(columns("This is English.", 11), ["This is ", "English."]);
+        assert_eq!(columns("abcdefghij", 4), ["abcd", "efgh", "ij"]);
+        assert_eq!(columns("    indented word", 8), ["    inde", "nted ", "word"]);
+    }
     use ratatui::style::Color;
 
     fn text(lines: &[Line<'static>]) -> Vec<String> {

@@ -97,6 +97,11 @@ pub enum EntryKind {
     Subagent {
         status: SubagentStatus,
         summary: String,
+        /// The subagent's own chat title, which attacca re-reads on every update. Empty from a
+        /// server that predates it.
+        title: String,
+        /// The subagent's own chat (`child_session_id`), which a click on it opens.
+        child: String,
     },
     Error(String),
 }
@@ -130,6 +135,48 @@ fn question_answered(result: Option<&Value>, failed: bool) -> bool {
 ///
 /// `recall` and `chat_system` are model-only events and are deliberately dropped — drawing them
 /// would show messages the user never wrote in the conversation window.
+/// A chat's history as markdown to read in a window: what was asked as a quote, what the agent
+/// said as it said it, each tool call as a list item, reasoning left out. **What a subagent did**,
+/// opened from the sidebar (user decision, 2026-12-05).
+pub fn transcript_markdown(events: &[ZSessionEvent]) -> String {
+    let lang = crate::lang::current();
+    let mut out = String::new();
+    let mut in_list = false;
+    for kind in events.iter().filter_map(entry_from).map(|e| e.kind) {
+        let block = match kind {
+            EntryKind::User(text) => {
+                let quoted: Vec<String> = text.lines().map(|l| format!("> {l}")).collect();
+                Some(quoted.join("\n"))
+            }
+            EntryKind::Agent(text) => Some(text),
+            EntryKind::Report { summary, .. } => Some(summary),
+            EntryKind::Error(message) => {
+                Some(format!("**{}** {message}", lang.error_prefix().trim_end()))
+            }
+            EntryKind::Tool { name, action, state, .. } => {
+                let mark = match state {
+                    crate::tool_view::ToolState::Failed => "✗",
+                    crate::tool_view::ToolState::Ok => "✓",
+                    crate::tool_view::ToolState::Pending => "∙",
+                };
+                let short = name.rsplit("__").next().unwrap_or(&name).to_string();
+                let action = crate::tool_view::one_line(&action);
+                out.push_str(if in_list { "\n" } else { "\n\n" });
+                out.push_str(format!("- {mark} `{short}` {action}").trim_end());
+                in_list = true;
+                continue;
+            }
+            _ => None,
+        };
+        if let Some(text) = block.filter(|t| !t.trim().is_empty()) {
+            out.push_str("\n\n");
+            out.push_str(text.trim_end());
+            in_list = false;
+        }
+    }
+    out.trim_start().to_string()
+}
+
 pub fn entry_from(event: &ZSessionEvent) -> Option<Entry> {
     let p = &event.payload;
     let kind = match event.kind.as_str() {
@@ -152,6 +199,8 @@ pub fn entry_from(event: &ZSessionEvent) -> Option<Entry> {
         "subagent_update" => EntryKind::Subagent {
             status: SubagentStatus::from_wire(p.get("status").and_then(Value::as_str)),
             summary: text(p, "summary"),
+            title: text(p, "title"),
+            child: text(p, "child_session_id"),
         },
         "tool_call" => {
             let name = text(p, "name");
@@ -211,6 +260,30 @@ mod tests {
 
     fn ev(seq: i64, kind: &str, payload: serde_json::Value) -> ZSessionEvent {
         ZSessionEvent { id: None, seq, cursor: seq, kind: kind.into(), payload, created_at: None }
+    }
+
+    /// **A subagent's chat reads as a transcript**: the ask quoted, the calls listed, the answer
+    /// as written, the reasoning left out — and the marker carries the chat it opens.
+    #[test]
+    fn a_chat_reads_as_a_transcript() {
+        let events = [
+            ev(1, "chat_user", json!({"content": "find the leak"})),
+            ev(2, "thinking", json!({"content": "hmm"})),
+            ev(
+                3,
+                "tool_call",
+                json!({"name": "zyris__n__search__grep", "arguments": {"pattern": "leak"}, "result": {}}),
+            ),
+            ev(4, "chat_agent", json!({"content": "It is in **pool.rs**."})),
+        ];
+        let md = transcript_markdown(&events);
+        assert!(md.starts_with("> find the leak\n\n- ✓ `grep`"), "{md}");
+        assert!(md.ends_with("\n\nIt is in **pool.rs**."), "{md}");
+        assert!(!md.contains("hmm"), "{md}");
+        let marker =
+            ev(5, "subagent_update", json!({"child_session_id": "c-1", "status": "running"}));
+        let EntryKind::Subagent { child, .. } = entry_from(&marker).unwrap().kind else { panic!() };
+        assert_eq!(child, "c-1");
     }
 
     /// The wire name is `zyris__{node}__{capability}__{tool}`.
@@ -335,6 +408,21 @@ mod tests {
     /// the status is the only thing on it that tells the two apart, and reading it wrong leaves a
     /// subagent that is still working looking exactly like one that has finished (issue #32,
     /// 2026-09-18).
+    /// The subagent's chat title rides on the update; an older attacca sends none.
+    #[test]
+    fn a_subagent_update_carries_its_chat_title() {
+        let title_of = |payload| match entry_from(&ev(6, "subagent_update", payload)).unwrap().kind
+        {
+            EntryKind::Subagent { title, .. } => title,
+            other => panic!("not a subagent row: {other:?}"),
+        };
+        assert_eq!(
+            title_of(json!({"status": "running", "title": "Sub-agent: find shops"})),
+            "Sub-agent: find shops"
+        );
+        assert_eq!(title_of(json!({"status": "running"})), "");
+    }
+
     #[test]
     fn a_subagent_update_carries_how_it_is_getting_on() {
         fn status_of(e: &ZSessionEvent) -> SubagentStatus {

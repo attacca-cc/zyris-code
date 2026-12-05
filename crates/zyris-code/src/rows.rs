@@ -89,6 +89,9 @@ fn fold_of(folds: &Folds, seq: i64) -> Fold {
     folds.get(&seq).copied().unwrap_or_default()
 }
 
+/// How many lines of a finished subagent's answer show before it is opened.
+const SUBAGENT_LINES: usize = 3;
+
 /// What a reasoning chip is called.
 ///
 /// **The server's title wins.** `agent_runtime.rs` labels each block with a small model and updates
@@ -254,6 +257,9 @@ type Affecting = Vec<(i64, bool)>;
 
 fn affecting(item: &Item, folds: &Folds, running: bool) -> Affecting {
     let at = |seq: i64, k: NodeKind| (seq, effective_open(k, &fold_of(folds, seq), running));
+    if let Item::Subagent { seq, .. } = item {
+        return vec![(*seq, fold_of(folds, *seq).open)];
+    }
     let Item::Work { seq, parts, .. } = item else {
         // Nothing else folds; its own seq stands in so the vector is never empty.
         return vec![(item.seq(), true)];
@@ -797,6 +803,17 @@ fn make(item: &Item, width: u16, folds: &Folds, turn: Turn, lang: crate::lang::L
             links.extend(std::iter::repeat_with(Vec::new).take(n));
             body.extend(bodies);
         }
+        // **A message on its way**, until anything of its turn comes back: the dot breathes, the
+        // way a running card's head does.
+        Item::Pending { text, .. } => {
+            breathing.push((out.len(), 0));
+            out.push(Line::from(vec![
+                Span::styled("● ", Style::default().fg(theme::accent())),
+                Span::styled(text.clone(), theme::muted()),
+            ]));
+            links.push(Vec::new());
+            body.push(2);
+        }
         // What the app said. It's a third voice that is neither person nor agent, so it gets its own marker.
         Item::System { text, .. } => {
             let rendered = markdown::render_rich(text, body_width(width));
@@ -819,7 +836,7 @@ fn make(item: &Item, width: u16, folds: &Folds, turn: Turn, lang: crate::lang::L
         // could be read off it (2026-09-18, issue #32). It wears a head of its own now, in the
         // accent colour, and the sentence under it is ordinary text: the one thing on this row
         // worth reading.
-        Item::Subagent { status, summary, .. } => {
+        Item::Subagent { seq, status, summary, .. } => {
             // **The head says which of the three it is**, because the same event arrives when the
             // subagent starts and again, updated in place, when it ends: without the status the row
             // read the same while the subagent was still working as it did once it was done
@@ -829,27 +846,56 @@ fn make(item: &Item, width: u16, folds: &Folds, turn: Turn, lang: crate::lang::L
                 crate::event::SubagentStatus::Completed => (theme::success(), lang.subagent_done()),
                 crate::event::SubagentStatus::Failed => (theme::danger(), lang.subagent_failed()),
             };
+            // The sentence is markdown like every other sentence the agent writes: a subagent
+            // that hands back a list or a code span must not show the raw `**` for it.
+            let rendered = markdown::render_rich(summary, body_width(width).saturating_sub(2));
+            // **A finished answer shows its first lines and opens on a click** (user decision,
+            // 2026-12-05): a long report pushed the turn's own answer off the screen. One still
+            // running is a line of progress and is shown as it is.
+            let folds_away = *status != crate::event::SubagentStatus::Running
+                && rendered.lines.len() > SUBAGENT_LINES;
+            let open = fold_of(folds, *seq).open;
+            let shown = if folds_away && !open { SUBAGENT_LINES } else { rendered.lines.len() };
+            let first = out.len();
+            // **While it works, its head breathes** (user decision, 2026-12-05: orange and
+            // blinking), the way a running card's does.
+            if *status == crate::event::SubagentStatus::Running {
+                breathing.push((out.len(), 0));
+                breathing.push((out.len(), 1));
+            }
             out.push(Line::from(vec![
                 Span::styled("└ ", Style::default().fg(colour)),
                 Span::styled(
                     format!("{}  ∙  {word}", lang.subagent_head()),
                     Style::default().fg(colour).add_modifier(Modifier::BOLD),
                 ),
+                Span::styled(
+                    match (folds_away, open) {
+                        (false, _) => "",
+                        (true, false) => "  ▸",
+                        (true, true) => "  ▾",
+                    },
+                    theme::muted(),
+                ),
             ]));
             links.push(Vec::new());
             body.push(2);
-            // The sentence is markdown like every other sentence the agent writes: a subagent
-            // that hands back a list or a code span must not show the raw `**` for it.
-            let rendered = markdown::render_rich(summary, body_width(width).saturating_sub(2));
             let md = rendered.prefix.clone();
-            for (li, line) in rendered.lines.into_iter().enumerate() {
+            for (li, line) in rendered.lines.into_iter().enumerate().take(shown) {
                 let mut spans = vec![pad(), pad()];
                 let prefix_w =
                     spans.iter().map(|s| markdown::display_width(&s.content)).sum::<usize>();
                 spans.extend(line.spans);
+                if li + 1 == shown && shown < rendered.links.len() {
+                    spans.push(Span::styled(" …", theme::muted()));
+                }
                 out.push(Line::from(spans));
                 links.push(shift_links(&rendered.links[li], prefix_w));
                 body.push(text_start(prefix_w, &md, li));
+            }
+            // Every line of it is the fold's target, the cut-off text most of all.
+            if folds_away {
+                heads.extend((first..out.len()).map(|line| (line, *seq)));
             }
         }
         // **What a run came to, in the agent's own words.** A row of the conversation — the same
@@ -1077,6 +1123,14 @@ fn make(item: &Item, width: u16, folds: &Folds, turn: Turn, lang: crate::lang::L
 
 /// One tool row: the status dot, the short name, what it was run against, how much it changed,
 /// and — when the person opened it — its detail.
+///
+/// **An opened row is a box under it** (user decision, 2026-12-05): the row stays the line it is
+/// folded, and the box below names each section in a border — the first in the top edge
+/// (`┌─ 인자 ─┐`), the next on a rule (`├─ 결과 ─┤`) — with a blank by each wall, and the bottom
+/// edge closes it. Not the row in the top edge: then the first section's name sat inside, unlike
+/// the second's.
+/// The rows inside carry `selection::BOXED`, so a copy takes the words and not the walls.
+///
 /// Returns the row's lines and where their text starts, and whether the row is a fold target — a
 /// tool with nothing to expand does nothing when pressed, so it must not look pressable.
 fn tool_row(
@@ -1085,10 +1139,12 @@ fn tool_row(
     width: u16,
     lang: crate::lang::Lang,
 ) -> (Vec<Line<'static>>, Vec<u16>, bool, bool) {
+    use crate::selection::BOXED;
     use crate::tool_view::{Detail, ToolState};
     let mut out: Vec<Line<'static>> = Vec::new();
     let mut body: Vec<u16> = Vec::new();
     let can_open = !matches!(step.detail, Detail::None);
+    let boxed = open && can_open;
     // **The dot reads the call, not the turn.** Waiting is yellow and breathes, a failure is red, a
     // return is green. Painting "the last tool of a running turn" yellow instead would call every
     // other in-flight call finished.
@@ -1099,6 +1155,11 @@ fn tool_row(
         ToolState::Pending => Span::styled("● ", Style::default().fg(theme::warning())),
     };
     let waiting = matches!(step.state, ToolState::Pending);
+    // The wall's colour: red when the call failed, so a failure shows without reading a word.
+    let wall = Style::default().fg(match step.state {
+        ToolState::Failed => theme::danger(),
+        _ => theme::border_light(),
+    });
     // **The row's own margin is the padding and the dot**, and it is the same on every tool row.
     let mut head = vec![pad(), dot];
     let own = head.iter().map(|s| markdown::display_width(&s.content)).sum::<usize>();
@@ -1134,64 +1195,101 @@ fn tool_row(
     head.extend(tail);
     out.push(Line::from(head));
     body.push(own as u16);
-    if open {
-        let (lines, bodies) = detail_lines(&step.detail, width, step.state, lang);
-        out.extend(lines);
-        body.extend(bodies);
+    if !boxed {
+        return (out, body, can_open, waiting);
     }
+
+    // ── The box ──────────────────────────────────────────────────────────────────────────────
+    let w = body_width(width) as usize;
+    let inner = w.saturating_sub(4).max(1);
+    let rule = |mut label: Vec<Span<'static>>, left: &'static str, right: &'static str| {
+        // A name wider than the edge is cut with a mark, keeping its colour.
+        let room = w.saturating_sub(markdown::display_width(left) + 3);
+        let text: String = label.iter().map(|s| s.content.as_ref()).collect();
+        if markdown::display_width(&text) > room {
+            let style = label.first().map(|s| s.style).unwrap_or_default();
+            label = vec![Span::styled(markdown::truncate_to(&text, room.max(1)), style)];
+        }
+        let used: usize = label.iter().map(|s| markdown::display_width(&s.content)).sum();
+        let mut spans = vec![pad(), Span::styled(left, wall)];
+        spans.extend(label);
+        let fill = w.saturating_sub(used + markdown::display_width(left) + 2).max(1);
+        spans.push(Span::styled(format!(" {}{right}", "─".repeat(fill)), wall));
+        Line::from(spans)
+    };
+    let rows = detail_lines(&step.detail, inner, step.state, lang);
+    // A detail with no section names (a diff) still gets its top edge, unnamed.
+    if !matches!(rows.first(), Some(Row::Head(_))) {
+        out.push(Line::from(vec![
+            pad(),
+            Span::styled(format!("┌{}┐", "─".repeat(w.saturating_sub(2))), wall),
+        ]));
+        body.push(PAD | BOXED);
+    }
+    for (i, row) in rows.into_iter().enumerate() {
+        match row {
+            Row::Head(label) => {
+                let (left, right) = if i == 0 { ("┌─ ", "┐") } else { ("├─ ", "┤") };
+                out.push(rule(label, left, right));
+                body.push((PAD + 3) | BOXED);
+            }
+            Row::Text(spans) => {
+                for line in crate::wrap::line(Line::from(spans), inner) {
+                    let used: usize =
+                        line.spans.iter().map(|s| markdown::display_width(&s.content)).sum();
+                    let mut spans = vec![pad(), Span::styled("│ ", wall)];
+                    spans.extend(line.spans);
+                    spans.push(Span::raw(" ".repeat(inner.saturating_sub(used))));
+                    spans.push(Span::styled(" │", wall));
+                    out.push(Line::from(spans));
+                    body.push((PAD + 2) | BOXED);
+                }
+            }
+        }
+    }
+    out.push(Line::from(vec![
+        pad(),
+        Span::styled(format!("└{}┘", "─".repeat(w.saturating_sub(2))), wall),
+    ]));
+    body.push(PAD | BOXED);
     (out, body, can_open, waiting)
 }
 
-/// The indent a tool's detail sits at. Deep enough to read as belonging to the row above,
-/// shallow enough that a diff still has room.
-const DETAIL_PAD: &str = "    ";
+/// One line inside an opened tool's box: a section's name, or its text.
+#[derive(Debug)]
+enum Row {
+    /// Drawn in the border that opens a section: the top edge, or a rule (`├─ 결과 ─┤`).
+    Head(Vec<Span<'static>>),
+    Text(Vec<Span<'static>>),
+}
 
-/// Draws an opened tool row's detail. **Per shape, not one flat dump** — a shell log, a diff and a
-/// match list are read three different ways, and a JSON dump of any of them is read none.
-///
-/// Returns the lines and, per line, where its own text starts: the indent and the mark, never the
-/// text — a JSON line's own indentation is text and stays (`detail_lines` pushes it into `body` as
-/// each line is built, so the two cannot drift).
+/// An opened tool row's detail, `inner` columns wide. **Per shape, not one flat dump** — a shell
+/// log, a diff and a match list are read three different ways, and a JSON dump of any of them is
+/// read none.
 fn detail_lines(
     detail: &crate::tool_view::Detail,
-    width: u16,
+    inner: usize,
     state: crate::tool_view::ToolState,
     lang: crate::lang::Lang,
-) -> (Vec<Line<'static>>, Vec<u16>) {
+) -> Vec<Row> {
     use crate::tool_view::{Detail, ToolState};
     let failed = state == ToolState::Failed;
-    // The room there is, however little — a floor above it put the detail past a narrow screen's
-    // edge (4 + 8 columns on a 10-column terminal).
-    let inner = body_width(width).saturating_sub(DETAIL_PAD.len() as u16).max(1);
-    let mut out: Vec<Line<'static>> = Vec::new();
-    let mut body: Vec<u16> = Vec::new();
-    // The gutter that ties the detail to its row. Red when the call failed, so a failure is
-    // visible without reading a word of it.
-    let rail = if failed { theme::danger() } else { theme::border_light() };
-    let mut row = |mark: &str, spans: Vec<Span<'static>>| {
-        // **Every detail line wears the same margin**: the indent and the mark that ties it to the
-        // row above. Where the text starts is that width, whatever the text turns out to be.
-        //
-        // **A line too long for the screen wraps under its mark** — a headline, a label naming a
-        // deep path — rather than running past the edge. Text already fitted to `inner` comes
-        // back as it went in.
-        let start = (DETAIL_PAD.len() + markdown::display_width(mark)) as u16;
-        let mut line = vec![
-            Span::styled(DETAIL_PAD, Style::default()),
-            Span::styled(mark.to_string(), Style::default().fg(rail)),
-        ];
-        line.extend(spans);
-        let lines = crate::wrap::line(Line::from(line), width as usize);
-        body.extend(std::iter::repeat_n(start, lines.len()));
-        lines
+    let inner = inner.max(1);
+    let mut out: Vec<Row> = Vec::new();
+    let head = |text: String, colour: ratatui::style::Color| {
+        Row::Head(vec![Span::styled(
+            text,
+            Style::default().fg(colour).add_modifier(Modifier::BOLD),
+        )])
     };
     let plain = |text: &str, colour: ratatui::style::Color| {
-        // By column only: tool detail is JSON or raw text, never markdown.
-        crate::wrap::columns(text, inner as usize)
+        // By column only: tool output is raw text, never markdown.
+        crate::wrap::columns(text, inner)
             .into_iter()
-            .map(|l| vec![Span::styled(l, Style::default().fg(colour))])
+            .map(|l| Row::Text(vec![Span::styled(l, Style::default().fg(colour))]))
             .collect::<Vec<_>>()
     };
+    let note = |text: &str| Row::Text(vec![Span::styled(text.to_string(), theme::muted())]);
 
     match detail {
         Detail::None => {}
@@ -1199,9 +1297,7 @@ fn detail_lines(
         // the diff is what gets read.
         Detail::Diff(d) => {
             for line in &d.lines {
-                out.push(diff_line(line, inner as usize, lang));
-                // A diff line carries its own sign in column zero; nothing was drawn in front.
-                body.push(0);
+                out.push(Row::Text(diff_line(line, inner, lang).spans));
             }
         }
         Detail::Exec { exit, unreported, timed_out, out: stdout, err } => {
@@ -1217,148 +1313,237 @@ fn detail_lines(
                     Some(c) => (lang.detail_exit_code(*c), theme::danger()),
                 }
             };
-            out.extend(row("⎿ ", vec![Span::styled(label, Style::default().fg(colour))]));
+            out.push(head(label, colour));
             if stdout.trim().is_empty() && err.trim().is_empty() {
-                out.extend(row(
-                    "  ",
-                    vec![Span::styled(lang.detail_no_output().to_string(), theme::muted())],
-                ));
+                out.push(note(lang.detail_no_output()));
             }
-            for spans in plain(stdout.trim_end(), theme::text()) {
-                out.extend(row("  ", spans));
-            }
+            out.extend(plain(stdout.trim_end(), theme::text()));
             if !err.trim().is_empty() {
-                out.extend(row(
-                    "⎿ ",
-                    vec![Span::styled(
-                        "stderr".to_string(),
-                        Style::default().fg(theme::danger()).add_modifier(Modifier::BOLD),
-                    )],
-                ));
-                for spans in plain(err.trim_end(), theme::danger()) {
-                    out.extend(row("  ", spans));
-                }
+                out.push(head("stderr".to_string(), theme::danger()));
+                out.extend(plain(err.trim_end(), theme::danger()));
             }
         }
         Detail::Hits { scanned, hits, truncated } => {
-            out.extend(row(
-                "⎿ ",
-                vec![Span::styled(
-                    lang.detail_hits(hits.len(), *scanned),
-                    Style::default().fg(theme::accent()),
-                )],
-            ));
+            out.push(head(lang.detail_hits(hits.len(), *scanned), theme::accent()));
             for h in hits {
                 // `path:line` first, then the matched text — the eye scans down the left column.
                 // Both are cut to the row: a deep path used to run past the edge whole. When the
                 // path leaves too little beside it, the text takes a row of its own.
-                let inner = inner as usize;
                 let place = markdown::truncate_to(&format!("{}:{}", h.path, h.line), inner);
                 let place_style = Style::default().fg(theme::tool_arg());
-                let text_style = theme::muted();
                 let room = inner.saturating_sub(markdown::display_width(&place) + 2);
                 if room >= 8 {
-                    out.extend(row(
-                        "  ",
-                        vec![
-                            Span::styled(place, place_style),
-                            Span::styled(
-                                format!("  {}", markdown::truncate_to(&h.text, room)),
-                                text_style,
-                            ),
-                        ],
-                    ));
+                    out.push(Row::Text(vec![
+                        Span::styled(place, place_style),
+                        Span::styled(
+                            format!("  {}", markdown::truncate_to(&h.text, room)),
+                            theme::muted(),
+                        ),
+                    ]));
                 } else {
-                    out.extend(row("  ", vec![Span::styled(place, place_style)]));
-                    out.extend(row(
-                        "  ",
-                        vec![Span::styled(
-                            markdown::truncate_to(&h.text, inner.max(1)),
-                            text_style,
-                        )],
-                    ));
+                    out.push(Row::Text(vec![Span::styled(place, place_style)]));
+                    out.push(note(&markdown::truncate_to(&h.text, inner)));
                 }
             }
             if *truncated {
-                out.extend(row(
-                    "  ",
-                    vec![Span::styled(
-                        lang.detail_truncated().to_string(),
-                        Style::default().fg(theme::subtle()),
-                    )],
-                ));
+                out.push(note(lang.detail_truncated()));
             }
         }
         Detail::Paths { paths, truncated } => {
-            out.extend(row(
-                "⎿ ",
-                vec![Span::styled(
-                    lang.detail_found(paths.len()),
-                    Style::default().fg(theme::accent()),
-                )],
-            ));
+            out.push(head(lang.detail_found(paths.len()), theme::accent()));
             for p in paths {
-                out.extend(row(
-                    "  ",
-                    vec![Span::styled(
-                        markdown::truncate_to(p, (inner as usize).max(1)),
-                        theme::muted(),
-                    )],
-                ));
+                out.push(Row::Text(vec![Span::styled(
+                    markdown::truncate_to(p, inner),
+                    Style::default().fg(theme::tool_arg()),
+                )]));
             }
             if *truncated {
-                out.extend(row(
-                    "  ",
-                    vec![Span::styled(
-                        lang.detail_truncated().to_string(),
-                        Style::default().fg(theme::subtle()),
-                    )],
-                ));
+                out.push(note(lang.detail_truncated()));
             }
         }
         Detail::Body { label, text } => {
             if !label.is_empty() {
-                out.extend(row(
-                    "⎿ ",
-                    vec![Span::styled(
-                        label.clone(),
-                        Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD),
-                    )],
-                ));
+                out.push(head(label.clone(), theme::accent()));
             }
-            for spans in plain(text, theme::text()) {
-                out.extend(row("  ", spans));
-            }
+            out.extend(plain(text, theme::text()));
         }
-        // The fallback. **Not parsed as markdown** — JSON's `*` and `_` eaten as emphasis would
-        // break the original text.
+        // **Laid out as fields, never as raw JSON** (user decision, 2026-12-05): a bold key, its
+        // value beside it in a colour for its kind, nesting by indent. **Not parsed as markdown** —
+        // `*` and `_` eaten as emphasis would break the original text.
         Detail::Json { args, result } => {
-            for (head, body, colour) in [
-                (lang.detail_args(), args, theme::tool_arg()),
-                (
-                    if failed { lang.detail_error() } else { lang.detail_result() },
-                    result,
-                    if failed { theme::danger() } else { theme::accent() },
-                ),
-            ] {
-                if body.trim().is_empty() {
-                    continue;
-                }
-                out.extend(row(
-                    "⎿ ",
-                    vec![Span::styled(
-                        head.to_string(),
-                        Style::default().fg(colour).add_modifier(Modifier::BOLD),
-                    )],
-                ));
-                let base = if failed { theme::danger() } else { theme::text_muted() };
-                for line in crate::wrap::columns(body, inner as usize) {
-                    out.extend(row("  ", json_line(&line, base)));
-                }
+            if !args.trim().is_empty() {
+                out.push(head(lang.detail_args().to_string(), theme::tool_arg()));
+                out.extend(fields(args, inner, theme::text()).into_iter().map(Row::Text));
+            }
+            if !result.trim().is_empty() {
+                let (label, colour) = match failed {
+                    true => (lang.detail_error(), theme::danger()),
+                    false => (lang.detail_result(), theme::accent()),
+                };
+                out.push(head(label.to_string(), colour));
+                let base = if failed { theme::danger() } else { theme::text() };
+                out.extend(fields(result, inner, base).into_iter().map(Row::Text));
             }
         }
     }
-    (out, body)
+    out
+}
+
+/// The widest a key column is lined up to; a longer key stands on its own.
+const KEY_COLUMN: usize = 18;
+
+/// A tool's arguments or result laid out to read: `key  value` lined up, nesting indented, list
+/// items bulleted, long text wrapped under its own column. What does not parse as JSON is text.
+fn fields(raw: &str, room: usize, base: ratatui::style::Color) -> Vec<Vec<Span<'static>>> {
+    let mut out = Vec::new();
+    match serde_json::from_str::<serde_json::Value>(raw) {
+        Ok(v) => value_rows(&v, 0, room, base, &mut out),
+        Err(_) => {
+            for l in crate::wrap::columns(raw.trim_end(), room) {
+                out.push(vec![Span::styled(l, Style::default().fg(base))]);
+            }
+        }
+    }
+    out
+}
+
+/// A value that fits beside its key, in the colour for its kind.
+fn scalar(v: &serde_json::Value, base: ratatui::style::Color) -> Option<(String, Style)> {
+    use serde_json::Value;
+    Some(match v {
+        Value::String(s) if !s.contains('\n') => (s.clone(), Style::default().fg(base)),
+        Value::Number(n) => (n.to_string(), Style::default().fg(theme::accent())),
+        Value::Bool(true) => ("true".into(), Style::default().fg(theme::success())),
+        Value::Bool(false) => ("false".into(), Style::default().fg(theme::danger())),
+        Value::Null => ("null".into(), Style::default().fg(theme::subtle())),
+        Value::Array(a) if a.is_empty() => ("[]".into(), Style::default().fg(theme::subtle())),
+        Value::Object(o) if o.is_empty() => ("{}".into(), Style::default().fg(theme::subtle())),
+        _ => return None,
+    })
+}
+
+/// Text that may run long, at column `col`: the first piece after whatever is already on `first`,
+/// the rest on rows of their own under it.
+fn wrapped(
+    first: Vec<Span<'static>>,
+    text: &str,
+    style: Style,
+    col: usize,
+    room: usize,
+    out: &mut Vec<Vec<Span<'static>>>,
+) {
+    let mut pieces = Vec::new();
+    for line in text.lines() {
+        let w = crate::wrap::words(line, room.saturating_sub(col).max(1));
+        if w.is_empty() {
+            pieces.push(String::new());
+        }
+        pieces.extend(w);
+    }
+    let mut pieces = pieces.into_iter();
+    let mut lead = first;
+    lead.push(Span::styled(pieces.next().unwrap_or_default(), style));
+    out.push(lead);
+    for p in pieces {
+        out.push(vec![Span::raw(" ".repeat(col)), Span::styled(p, style)]);
+    }
+}
+
+/// Whether a field holds markdown to be rendered: named for it (`submit_plan`'s `markdown`,
+/// `docs_append`'s `entry`), or the `content` of a write to a markdown file (`docs_write`).
+/// Not every `content`: code would lose its `#` lines and `*`s to the renderer.
+fn is_markdown(key: &str, map: &serde_json::Map<String, serde_json::Value>) -> bool {
+    match key {
+        "markdown" | "entry" => true,
+        "content" => map.get("path").and_then(|p| p.as_str()).is_some_and(|p| {
+            let p = p.to_ascii_lowercase();
+            p.ends_with(".md") || p.ends_with(".markdown")
+        }),
+        _ => false,
+    }
+}
+
+fn value_rows(
+    v: &serde_json::Value,
+    indent: usize,
+    room: usize,
+    base: ratatui::style::Color,
+    out: &mut Vec<Vec<Span<'static>>>,
+) {
+    use serde_json::Value;
+    let lead = || Span::raw(" ".repeat(indent));
+    match v {
+        Value::Object(map) => {
+            let key_w = map
+                .keys()
+                .map(|k| markdown::display_width(k))
+                .filter(|w| *w <= KEY_COLUMN)
+                .max()
+                .unwrap_or(0);
+            let key_style = Style::default().fg(theme::tool_arg()).add_modifier(Modifier::BOLD);
+            for (k, val) in map {
+                let kw = markdown::display_width(k);
+                let col = indent + kw.max(key_w) + 2;
+                let key = vec![
+                    lead(),
+                    Span::styled(k.clone(), key_style),
+                    Span::raw(" ".repeat(kw.max(key_w) - kw + 2)),
+                ];
+                // **A markdown body reads as markdown** (user report, 2026-12-05: a
+                // `docs_append` entry came out as raw `##` and `**`), under its key.
+                if let Some(src) = val.as_str().filter(|_| is_markdown(k, map)) {
+                    out.push(vec![lead(), Span::styled(k.clone(), key_style)]);
+                    let inner = room.saturating_sub(indent + 2).max(1) as u16;
+                    for line in markdown::render(src, inner) {
+                        let mut row = vec![Span::raw(" ".repeat(indent + 2))];
+                        row.extend(line.spans);
+                        out.push(row);
+                    }
+                    continue;
+                }
+                match scalar(val, base) {
+                    // Beside the key while that leaves a sensible column for it.
+                    Some((text, style)) if col + 12 <= room => {
+                        wrapped(key, &text, style, col, room, out)
+                    }
+                    _ => {
+                        out.push(vec![lead(), Span::styled(k.clone(), key_style)]);
+                        value_rows(val, indent + 2, room, base, out);
+                    }
+                }
+            }
+        }
+        Value::Array(items) if !items.is_empty() => {
+            for item in items {
+                let at = out.len();
+                value_rows(item, indent + 2, room, base, out);
+                // The item's first row gets the bullet, in the indent it was laid out with.
+                if let Some(row) = out.get_mut(at) {
+                    if let Some(first) = row.first_mut() {
+                        let w = markdown::display_width(&first.content);
+                        if w >= indent + 2 && first.content.trim().is_empty() {
+                            *first = Span::raw(" ".repeat(indent));
+                            row.insert(1, Span::styled("• ", Style::default().fg(theme::accent())));
+                        }
+                    }
+                }
+            }
+        }
+        // **A string that holds JSON is read as what it holds**: results often come back encoded.
+        Value::String(s)
+            if matches!(s.trim_start().chars().next(), Some('{' | '['))
+                && serde_json::from_str::<Value>(s)
+                    .is_ok_and(|v| v.is_object() || v.is_array()) =>
+        {
+            let inner: Value = serde_json::from_str(s).unwrap_or_default();
+            value_rows(&inner, indent, room, base, out)
+        }
+        Value::String(s) => wrapped(vec![lead()], s, Style::default().fg(base), indent, room, out),
+        other => {
+            let (text, style) = scalar(other, base).unwrap_or_default();
+            wrapped(vec![lead()], &text, style, indent, room, out)
+        }
+    }
 }
 
 /// Shifts link columns by the marker prefix width so they land in the output line's columns.
@@ -1387,7 +1572,7 @@ fn counts(added: u32, removed: u32) -> Vec<Span<'static>> {
 /// One diff line. **Only colour, no background** — a background would fight the selection.
 /// `pub(crate)` because the preview and the record must draw the same way.
 ///
-/// `width` is the width the text itself may use — the caller has already taken the indent off.
+/// `width` is the width the text may use; the box around it is the indent.
 pub(crate) fn diff_line(
     line: &crate::tools::diff::DiffLine,
     width: usize,
@@ -1400,32 +1585,10 @@ pub(crate) fn diff_line(
         DiffLine::Keep(s) => (format!(" {}", crate::wrap::expand_tabs(s)), theme::text_muted()),
         DiffLine::Skip(n) => (lang.diff_skip(*n), theme::subtle()),
     };
-    Line::from(vec![
-        Span::styled(DETAIL_PAD, Style::default().fg(theme::border_light())),
-        Span::styled(markdown::truncate_to(&text, width.max(1)), Style::default().fg(colour)),
-    ])
-}
-
-/// Colours one pretty-printed JSON line: a `"key"` in front of a colon stands out in `tool_arg`,
-/// the rest keeps `base`. Values and non-key lines stay `base` — enough to scan an args/result
-/// block without parsing it.
-fn json_line(raw: &str, base: ratatui::style::Color) -> Vec<Span<'static>> {
-    let trimmed = raw.trim_start();
-    // In columns: `trim_start` also takes an NBSP or an ideographic space, which is not one byte.
-    let indent = markdown::display_width(&raw[..raw.len() - trimmed.len()]);
-    let mut spans = vec![Span::styled(" ".repeat(indent), Style::default().fg(base))];
-    if let Some(after_quote) = trimmed.strip_prefix('"') {
-        if let Some(end) = after_quote.find('"') {
-            // **The opening quote goes back on.** Slicing after `strip_prefix` dropped it, so
-            // every key was drawn as `command":` — it read like broken JSON.
-            let key = format!("\"{}", &after_quote[..=end]);
-            spans.push(Span::styled(key, Style::default().fg(theme::tool_arg())));
-            spans.push(Span::styled(after_quote[end + 1..].to_string(), Style::default().fg(base)));
-            return spans;
-        }
-    }
-    spans.push(Span::styled(trimmed.to_string(), Style::default().fg(base)));
-    spans
+    Line::from(Span::styled(
+        markdown::truncate_to(&text, width.max(1)),
+        Style::default().fg(colour),
+    ))
 }
 
 /// The mark a question's answer line wears. **Four columns, and the width is taken from it** —
@@ -1659,11 +1822,12 @@ mod tests {
         // The card's head: the marker and the space after it.
         assert_eq!(r.body[0], 2, "{:?}", rows[0]);
         // A tool row: the padding and the dot that stands in the second margin.
+        let boxed = crate::selection::BOXED;
         let tool = at("grep");
         assert_eq!(r.body[tool], 4, "{:?}", rows[tool]);
-        // Its opened detail: the four-column indent and the `⎿ ` after it.
-        let detail = at("⎿");
-        assert_eq!(r.body[detail], 6, "{:?}", rows[detail]);
+        // The box under it: the top edge names its first section, then the wall and its blank.
+        assert_eq!(r.body[tool + 1], 5 | boxed, "{:?}", rows[tool + 1]);
+        assert_eq!(r.body[tool + 2], 4 | boxed, "{:?}", rows[tool + 2]);
         assert_eq!(r.body.len(), rows.len(), "one body per line");
     }
 
@@ -1699,7 +1863,7 @@ mod tests {
                 7,
                 "code_edit",
                 Detail::Json {
-                    args: "{\n  \"path\": \"src/app.rs\"\n}".into(),
+                    args: "{\n  \"env\": {\"CI\": \"1\"}\n}".into(),
                     result: String::new(),
                 },
             ))],
@@ -1710,8 +1874,8 @@ mod tests {
         let r = live(&[json], 60, &folds, crate::lang::Lang::En);
         let rows = r.plain();
         let out = draggable(&rows, &r.body);
-        assert!(out.contains("\n  \"path\": \"src/app.rs\""), "the JSON indent went: {out:?}");
-        assert!(!out.contains('⎿'), "the detail's mark came along: {out:?}");
+        assert!(out.contains("\nenv\n  CI  1"), "the nesting indent went: {out:?}");
+        assert!(!out.contains('│') && !out.contains('└'), "the box came along: {out:?}");
 
         let body = Item::Work {
             seq: 2,
@@ -1887,7 +2051,9 @@ mod tests {
             after(Item::Subagent {
                 seq: 9,
                 status: crate::event::SubagentStatus::Running,
-                summary: "looking".into()
+                summary: "looking".into(),
+                title: String::new(),
+                child: String::new(),
             }),
             Some(1)
         );
@@ -2178,6 +2344,41 @@ mod tests {
         );
     }
 
+    /// A finished subagent's long answer shows three lines and `…`, every line of it opens it,
+    /// and opened it shows all of it. One still running is never cut.
+    #[test]
+    fn a_long_subagent_answer_folds_to_three_lines() {
+        let summary = (1..=6).map(|i| format!("line {i}\n\n")).collect::<String>();
+        let item = |status| Item::Subagent {
+            seq: 9,
+            status,
+            summary: summary.clone(),
+            title: String::new(),
+            child: String::new(),
+        };
+        let done = [item(crate::event::SubagentStatus::Completed)];
+
+        let shut = rows(&done, 60, &Folds::new(), crate::lang::Lang::En);
+        let text = plain(&shut).join("\n");
+        assert!(text.contains("line 3") && !text.contains("line 4"), "{text}");
+        assert!(text.contains('…') && text.contains('▸'), "{text}");
+        assert!(
+            shut.cards.values().all(|seq| *seq == 9) && shut.cards.len() >= 4,
+            "{:?}",
+            shut.cards
+        );
+
+        let mut folds = Folds::new();
+        folds.insert(9, Fold { open: true, user_touched: true });
+        let open = plain(&rows(&done, 60, &folds, crate::lang::Lang::En)).join("\n");
+        assert!(open.contains("line 6") && !open.contains('…') && open.contains('▾'), "{open}");
+
+        let running = [item(crate::event::SubagentStatus::Running)];
+        let live = rows(&running, 60, &Folds::new(), crate::lang::Lang::En);
+        assert!(plain(&live).join("\n").contains("line 6"));
+        assert!(live.cards.is_empty(), "a running subagent became clickable");
+    }
+
     /// An error must never pass quietly.
     #[test]
     fn an_error_is_always_visible_and_red() {
@@ -2208,6 +2409,8 @@ mod tests {
                 seq: 5,
                 status: crate::event::SubagentStatus::Completed,
                 summary: "하위 에이전트가 끝났다".into(),
+                title: String::new(),
+                child: String::new(),
             },
         ]
     }
@@ -2312,10 +2515,13 @@ mod tests {
     fn a_subagent_row_says_what_it_is_and_how_it_is_doing() {
         use crate::event::SubagentStatus;
         let row = |status| {
-            let items =
-                [Item::Subagent {
-                    seq: 1, status, summary: "**세 파일**을 고쳤습니다.".into()
-                }];
+            let items = [Item::Subagent {
+                seq: 1,
+                status,
+                summary: "**세 파일**을 고쳤습니다.".into(),
+                title: String::new(),
+                child: String::new(),
+            }];
             rows(&items, 60, &Folds::new(), crate::lang::Lang::Ko)
         };
 
@@ -2657,9 +2863,8 @@ mod tests {
             out: "Up to date".into(),
             err: String::new(),
         };
-        let (out, _) = detail_lines(&d, 60, ToolState::Ok, crate::lang::Lang::Ko);
-        let plain: Vec<String> =
-            out.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
+        let out = detail_lines(&d, 60, ToolState::Ok, crate::lang::Lang::Ko);
+        let plain: Vec<String> = out.iter().map(row_text).collect();
         assert!(plain[0].contains("완료"), "no headline saying it finished: {plain:?}");
         assert!(plain.iter().any(|l| l.contains("Up to date")), "no output body: {plain:?}");
         assert!(!plain.iter().any(|l| l.contains("exit_code")), "raw JSON keys show: {plain:?}");
@@ -2676,13 +2881,12 @@ mod tests {
             out: String::new(),
             err: "error[E0308]".into(),
         };
-        let (out, _) = detail_lines(&d, 60, ToolState::Failed, crate::lang::Lang::Ko);
-        let plain: Vec<String> =
-            out.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
+        let out = detail_lines(&d, 60, ToolState::Failed, crate::lang::Lang::Ko);
+        let plain: Vec<String> = out.iter().map(row_text).collect();
         assert!(plain.iter().any(|l| l.contains("종료 코드 3")), "{plain:?}");
         assert!(plain.iter().any(|l| l.contains("E0308")), "{plain:?}");
         assert!(
-            out.iter().flat_map(|l| &l.spans).any(|s| s.style.fg == Some(theme::danger())),
+            out.iter().flat_map(row_spans).any(|s| s.style.fg == Some(theme::danger())),
             "a failure must be visible without reading it"
         );
     }
@@ -2698,9 +2902,8 @@ mod tests {
             out: String::new(),
             err: String::new(),
         };
-        let (out, _) = detail_lines(&d, 60, ToolState::Ok, crate::lang::Lang::Ko);
-        let plain: Vec<String> =
-            out.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
+        let out = detail_lines(&d, 60, ToolState::Ok, crate::lang::Lang::Ko);
+        let plain: Vec<String> = out.iter().map(row_text).collect();
         assert!(plain.iter().any(|l| l.contains("출력 없음")), "{plain:?}");
     }
 
@@ -2717,9 +2920,8 @@ mod tests {
             }],
             truncated: false,
         };
-        let (out, _) = detail_lines(&d, 60, ToolState::Ok, crate::lang::Lang::Ko);
-        let plain: Vec<String> =
-            out.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
+        let out = detail_lines(&d, 60, ToolState::Ok, crate::lang::Lang::Ko);
+        let plain: Vec<String> = out.iter().map(row_text).collect();
         assert!(plain[0].contains("42"), "no scanned count: {plain:?}");
         let row = plain.iter().find(|l| l.contains("fn row_line")).expect("no match row");
         assert!(
@@ -2733,28 +2935,120 @@ mod tests {
     fn a_cut_short_result_says_so() {
         use crate::tool_view::{Detail, ToolState};
         let d = Detail::Paths { paths: vec!["a.rs".into()], truncated: true };
-        let (out, _) = detail_lines(&d, 60, ToolState::Ok, crate::lang::Lang::Ko);
-        let plain: Vec<String> =
-            out.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
-        assert!(plain.iter().any(|l| l.contains("여기까지만")), "{plain:?}");
+        let out = detail_lines(&d, 60, ToolState::Ok, crate::lang::Lang::Ko);
+        let plain: Vec<String> = out.iter().map(row_text).collect();
+        assert!(plain.iter().any(|l| l == "…"), "{plain:?}");
     }
 
-    /// **A JSON key keeps both its quotes.** Slicing after `strip_prefix('"')` dropped the opening
-    /// one, so every key was drawn as `command":` and the block read like broken JSON.
+    fn row_spans(r: &Row) -> &Vec<Span<'static>> {
+        match r {
+            Row::Head(s) | Row::Text(s) => s,
+        }
+    }
+
+    /// A row as text, a section's name marked `# `.
+    fn row_text(r: &Row) -> String {
+        let text: String = row_spans(r).iter().map(|s| s.content.as_ref()).collect();
+        match r {
+            Row::Head(_) => format!("# {text}"),
+            Row::Text(_) => text,
+        }
+    }
+
+    /// **A markdown body is rendered, not shown raw** (user report, 2026-12-05): a journal entry's
+    /// `##` and `**` are a heading and bold under the key; a code file's `content` stays as it is.
     #[test]
-    fn a_json_key_keeps_its_opening_quote() {
+    fn a_markdown_body_in_the_arguments_is_rendered() {
+        use crate::tool_view::{Detail, ToolState};
+        let lines = |args: &str| {
+            let d = Detail::Json { args: args.into(), result: String::new() };
+            detail_lines(&d, 60, ToolState::Ok, crate::lang::Lang::Ko)
+                .iter()
+                .map(row_text)
+                .collect::<Vec<_>>()
+        };
+        let plain = lines(
+            r###"{"path": "docs/journal/2026-12-05.md", "entry": "## 14:05 — fixed it\n\n**Why** it broke"}"###,
+        );
+        assert!(plain.iter().any(|l| l.trim() == "entry"), "{plain:?}");
+        assert!(!plain.iter().any(|l| l.contains("**") || l.contains("## ")), "{plain:?}");
+        assert!(plain.iter().any(|l| l.contains("Why it broke")), "{plain:?}");
+
+        let code = lines(r###"{"path": "src/main.py", "content": "# a comment\nx = 1"}"###);
+        assert!(code.iter().any(|l| l.contains("# a comment")), "{code:?}");
+    }
+
+    /// **Arguments and results are fields, not raw JSON** (user decision, 2026-12-05): a bold key
+    /// with its value lined up beside it, nesting indented, list items bulleted, an encoded JSON
+    /// string read as what it holds.
+    #[test]
+    fn json_is_laid_out_as_fields() {
         use crate::tool_view::{Detail, ToolState};
         let d = Detail::Json {
-            args: "{\n  \"command\": \"git push\"\n}".into(),
-            result: String::new(),
+            args: r#"{"command": "git push", "timeout": 30, "env": {"CI": true}, "paths": ["a.rs", "b.rs"]}"#
+                .into(),
+            result: r#""{\"ok\": false, \"note\": null}""#.into(),
         };
-        let (out, _) = detail_lines(&d, 60, ToolState::Ok, crate::lang::Lang::Ko);
-        let plain: Vec<String> =
-            out.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
-        assert!(
-            plain.iter().any(|l| l.contains("\"command\":")),
-            "the opening quote was eaten: {plain:?}"
+        let out = detail_lines(&d, 60, ToolState::Ok, crate::lang::Lang::Ko);
+        let plain: Vec<String> = out.iter().map(row_text).collect();
+        // Keys come in serde_json's order (sorted: no `preserve_order` here).
+        let want = [
+            "command  git push",
+            "env",
+            "  CI  true",
+            "paths",
+            "  • a.rs",
+            "  • b.rs",
+            "timeout  30",
+            "# 결과",
+            "note  null",
+            "ok    false",
+        ];
+        assert_eq!(
+            plain,
+            ["# 인자"].iter().chain(&want).map(|s| s.to_string()).collect::<Vec<_>>()
         );
+        assert!(!plain.iter().any(|l| l.contains('"') || l.contains('{')), "{plain:?}");
+        let key = out.iter().flat_map(row_spans).find(|s| s.content == "command").unwrap();
+        assert!(key.style.add_modifier.contains(Modifier::BOLD), "a key is bold");
+        let n = out.iter().flat_map(row_spans).find(|s| s.content == "30").unwrap();
+        assert_eq!(n.style.fg, Some(theme::accent()), "a number has its own colour");
+    }
+
+    /// **An opened tool row is a box**: the row in the top border, a blank by each wall, the second
+    /// section behind a rule that names it, the bottom edge closing it (user decision, 2026-12-05).
+    #[test]
+    fn an_opened_tool_row_is_a_box() {
+        let step = Step {
+            seq: 100,
+            name: "run".into(),
+            action: "ls".into(),
+            state: crate::tool_view::ToolState::Ok,
+            detail: crate::tool_view::Detail::Json {
+                args: r#"{"cmd": "ls"}"#.into(),
+                result: "a.txt".into(),
+            },
+        };
+        let (lines, body, _, _) = tool_row(&step, true, 40, crate::lang::Lang::Ko);
+        let plain: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        let w = |l: &String| markdown::display_width(l);
+        assert!(plain[0].starts_with("  ● run  ls  ▾"), "the row stays the row: {plain:#?}");
+        assert!(plain[1].starts_with("  ┌─ 인자 ─") && plain[1].ends_with('┐'), "{plain:#?}");
+        assert!(plain[1..].iter().all(|l| w(l) == 40), "every edge lines up: {plain:#?}");
+        assert!(plain.iter().any(|l| l.starts_with("  │ cmd  ls ")), "{plain:#?}");
+        assert!(
+            plain.iter().any(|l| l.starts_with("  ├─ 결과 ─") && l.ends_with('┤')),
+            "{plain:#?}"
+        );
+        assert!(plain.iter().any(|l| l.starts_with("  │ a.txt ")), "{plain:#?}");
+        assert!(plain.last().unwrap().starts_with("  └") && plain.last().unwrap().ends_with('┘'));
+        assert_eq!(body[0] & crate::selection::BOXED, 0, "the row is not in the box");
+        assert!(body[1..].iter().all(|b| b & crate::selection::BOXED != 0), "{body:?}");
+        // Folded, it is the one line it always was.
+        let (lines, body, _, _) = tool_row(&step, false, 40, crate::lang::Lang::Ko);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].to_string().starts_with("  ● run  ls"), "{:?}", lines[0].to_string());
+        assert_eq!(body[0] & crate::selection::BOXED, 0);
     }
 
     /// The fallback still labels its two halves — the eye must tell an argument from a result.
@@ -2765,11 +3059,10 @@ mod tests {
             args: "{\n  \"cmd\": \"git push\"\n}".into(),
             result: "{\n  \"ok\": true\n}".into(),
         };
-        let (out, _) = detail_lines(&d, 60, ToolState::Ok, crate::lang::Lang::Ko);
-        let plain: Vec<String> =
-            out.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
-        assert!(plain.iter().any(|l| l.contains("⎿ 인자")), "no arguments heading: {plain:?}");
-        assert!(plain.iter().any(|l| l.contains("⎿ 결과")), "no result heading: {plain:?}");
+        let out = detail_lines(&d, 60, ToolState::Ok, crate::lang::Lang::Ko);
+        let plain: Vec<String> = out.iter().map(row_text).collect();
+        assert!(plain.iter().any(|l| l == "# 인자"), "no arguments heading: {plain:?}");
+        assert!(plain.iter().any(|l| l == "# 결과"), "no result heading: {plain:?}");
         assert!(plain.iter().any(|l| l.contains("git push")), "no arguments body: {plain:?}");
     }
 

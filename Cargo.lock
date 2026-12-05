@@ -5470,7 +5470,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 [[package]]
 name = "zyris"
 version = "0.3.0"
-source = "git+https://github.com/attacca-cc/zyris-protocol?rev=9d43f4cc4d33749ee15a64316ea79c1dfd78e876#9d43f4cc4d33749ee15a64316ea79c1dfd78e876"
+source = "git+https://github.com/attacca-cc/zyris-protocol?rev=10f0813fb581714826097d4d4c1cba97b3490786#10f0813fb581714826097d4d4c1cba97b3490786"
 dependencies = [
  "zyris-core",
 ]
@@ -5478,7 +5478,7 @@ dependencies = [
 [[package]]
 name = "zyris-attacca"
 version = "0.3.0"
-source = "git+https://github.com/attacca-cc/zyris-protocol?rev=9d43f4cc4d33749ee15a64316ea79c1dfd78e876#9d43f4cc4d33749ee15a64316ea79c1dfd78e876"
+source = "git+https://github.com/attacca-cc/zyris-protocol?rev=10f0813fb581714826097d4d4c1cba97b3490786#10f0813fb581714826097d4d4c1cba97b3490786"
 dependencies = [
  "schemars",
  "serde",
@@ -5489,7 +5489,7 @@ dependencies = [
 [[package]]
 name = "zyris-capkit"
 version = "0.3.0"
-source = "git+https://github.com/attacca-cc/zyris-protocol?rev=9d43f4cc4d33749ee15a64316ea79c1dfd78e876#9d43f4cc4d33749ee15a64316ea79c1dfd78e876"
+source = "git+https://github.com/attacca-cc/zyris-protocol?rev=10f0813fb581714826097d4d4c1cba97b3490786#10f0813fb581714826097d4d4c1cba97b3490786"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5512,7 +5512,7 @@ dependencies = [
 [[package]]
 name = "zyris-caps"
 version = "0.3.0"
-source = "git+https://github.com/attacca-cc/zyris-protocol?rev=9d43f4cc4d33749ee15a64316ea79c1dfd78e876#9d43f4cc4d33749ee15a64316ea79c1dfd78e876"
+source = "git+https://github.com/attacca-cc/zyris-protocol?rev=10f0813fb581714826097d4d4c1cba97b3490786#10f0813fb581714826097d4d4c1cba97b3490786"
 dependencies = [
  "schemars",
  "serde",
@@ -5558,7 +5558,7 @@ dependencies = [
 [[package]]
 name = "zyris-core"
 version = "0.3.0"
-source = "git+https://github.com/attacca-cc/zyris-protocol?rev=9d43f4cc4d33749ee15a64316ea79c1dfd78e876#9d43f4cc4d33749ee15a64316ea79c1dfd78e876"
+source = "git+https://github.com/attacca-cc/zyris-protocol?rev=10f0813fb581714826097d4d4c1cba97b3490786#10f0813fb581714826097d4d4c1cba97b3490786"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5581,7 +5581,7 @@ dependencies = [
 [[package]]
 name = "zyris-macros"
 version = "0.3.0"
-source = "git+https://github.com/attacca-cc/zyris-protocol?rev=9d43f4cc4d33749ee15a64316ea79c1dfd78e876#9d43f4cc4d33749ee15a64316ea79c1dfd78e876"
+source = "git+https://github.com/attacca-cc/zyris-protocol?rev=10f0813fb581714826097d4d4c1cba97b3490786#10f0813fb581714826097d4d4c1cba97b3490786"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5591,7 +5591,7 @@ dependencies = [
 [[package]]
 name = "zyris-p2p"
 version = "0.3.0"
-source = "git+https://github.com/attacca-cc/zyris-protocol?rev=9d43f4cc4d33749ee15a64316ea79c1dfd78e876#9d43f4cc4d33749ee15a64316ea79c1dfd78e876"
+source = "git+https://github.com/attacca-cc/zyris-protocol?rev=10f0813fb581714826097d4d4c1cba97b3490786#10f0813fb581714826097d4d4c1cba97b3490786"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5609,7 +5609,7 @@ dependencies = [
 [[package]]
 name = "zyris-proto"
 version = "0.3.0"
-source = "git+https://github.com/attacca-cc/zyris-protocol?rev=9d43f4cc4d33749ee15a64316ea79c1dfd78e876#9d43f4cc4d33749ee15a64316ea79c1dfd78e876"
+source = "git+https://github.com/attacca-cc/zyris-protocol?rev=10f0813fb581714826097d4d4c1cba97b3490786#10f0813fb581714826097d4d4c1cba97b3490786"
 dependencies = [
  "base64 0.23.0",
  "bytes",

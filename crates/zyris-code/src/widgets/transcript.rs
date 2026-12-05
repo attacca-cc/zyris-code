@@ -136,7 +136,11 @@ pub fn draw(frame: &mut Frame, area: Rect, state: &mut State) {
     // and a stalled loop fires several back to back. Stepping an animation by that count is
     // fictional time, and the eye reads the difference as the breath speeding up and stalling.
     // Where the breath actually is depends on nothing but how long the turn has been going.
-    let breath = if state.running { breath_at(state.breath_ms()) } else { 0.0 };
+    let breath = if state.running || state.subagent_running || state.timeline.is_pending() {
+        breath_at(state.breath_ms())
+    } else {
+        0.0
+    };
 
     // **What the viewport was looking at, taken before the relayout.** `Scroll.top` is an
     // absolute line index and `layout` rebuilds the line list from scratch, so a width change or

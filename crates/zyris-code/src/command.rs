@@ -341,7 +341,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "/agent",
         aliases: &[],
-        note_ko: "에이전트를 고릅니다. 다음 메시지에서 새 쓰레드가 열립니다",
+        note_ko: "에이전트를 고릅니다. 다음 메시지에서 새 채팅이 열립니다",
         note_en: "Pick an agent. A new thread opens with your next message",
     },
     CommandSpec {
@@ -365,7 +365,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "/rules",
         aliases: &["claude", "agents"],
-        note_ko: "이 쓰레드에 실린 CLAUDE.md∙AGENTS.md",
+        note_ko: "이 채팅에 실린 CLAUDE.md∙AGENTS.md",
         note_en: "The CLAUDE.md and AGENTS.md loaded into this thread",
     },
     CommandSpec {
@@ -425,7 +425,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "/clear",
         aliases: &[],
-        note_ko: "화면의 대화를 지웁니다 (쓰레드는 그대로입니다)",
+        note_ko: "화면의 대화를 지웁니다 (채팅은 그대로입니다)",
         note_en: "Clear the screen (the thread itself is untouched)",
     },
     CommandSpec {
@@ -491,13 +491,12 @@ pub fn keys(lang: crate::lang::Lang) -> Vec<(&'static str, &'static str)> {
                 "Shift+Enter ∙ Alt+Enter",
                 "줄바꿈 (Shift+Enter는 키티 키보드 프로토콜 지원 터미널에서만)",
             ),
-            ("←", "프로젝트∙쓰레드 목록 (입력란이 비었을 때)"),
+            ("←", "프로젝트∙채팅 목록 (입력란이 비었을 때)"),
             ("Del", "목록에서 프로젝트 지우기 ‒ 먼저 물어봅니다"),
             ("@", "파일 목록 ‒ 골라서 경로를 넣습니다"),
             ("↑ ↓", "여러 줄 초안에서는 줄 이동, 비었을 때는 보낸 말 되살리기"),
             ("Ctrl+R", "보낸 말 검색 ‒ 치는 대로 좁혀집니다"),
             ("Ctrl+O", "작업 카드 접기∙펴기"),
-            ("Ctrl+T", "할 일 목록 펴기∙접기 (활동 줄을 눌러도 됩니다)"),
             ("Ctrl+P", "계획 펴기∙접기 (계획을 기다리는 중일 때)"),
             ("Ctrl+U ∙ Ctrl+K", "커서 앞쪽∙뒤쪽 지우기 (Ctrl+U가 친 것 다 지우기입니다)"),
             ("Ctrl+W ∙ Alt+Backspace", "낱말 지우기 (앞은 띄어쓰기까지, 뒤는 한 조각씩)"),
@@ -521,7 +520,6 @@ pub fn keys(lang: crate::lang::Lang) -> Vec<(&'static str, &'static str)> {
             ("↑ ↓", "Walk a multi-line draft; bring back something you sent when it is empty"),
             ("Ctrl+R", "Search what you sent ‒ narrows as you type"),
             ("Ctrl+O", "Fold or unfold a work card"),
-            ("Ctrl+T", "Unfold or fold the todo list (clicking the activity line does it too)"),
             ("Ctrl+P", "Unfold or fold a plan waiting to be approved"),
             ("Ctrl+U ∙ Ctrl+K", "Cut back to the start or on to the end (Ctrl+U clears a draft)"),
             ("Ctrl+W ∙ Alt+Backspace", "Delete a word (whole, or one segment at a time)"),

@@ -72,7 +72,8 @@ const DRAWN: &[&str] = &[
 /// `web_link`.
 ///
 /// - front matter (`---` … `---` at the very top) is dropped
-/// - a fenced block whose info string is a chart or diagram becomes `> 📊 <kind> — <link>`
+/// - a fenced block whose info string is a chart or diagram becomes `> 📊 <kind> — <link>`; a
+///   `chart` attacca's web app reads is drawn above that line as bars (`chart_text`)
 /// - a raw HTML block becomes `> (HTML) — <link>`
 /// - an image `![alt](src)` becomes a link `[🖼 alt](<link>)`
 ///
@@ -88,15 +89,23 @@ pub fn prepare_markdown(src: &str, web_link: &str) -> String {
         _ => &all[..],
     };
 
-    // `Some(fence)` while inside a code block that is kept; `drawn` while skipping one that is not.
+    // `Some(fence)` while inside a code block that is kept; `drawn` while reading one that is not,
+    // with its kind and the lines read so far.
     let mut fence: Option<String> = None;
-    let mut drawn: Option<String> = None;
+    let mut drawn: Option<(String, String, String)> = None;
     let mut in_html = false;
     for &line in body {
         let trimmed = line.trim_start();
-        if let Some(f) = &drawn {
+        if let Some((f, kind, src)) = &mut drawn {
             if trimmed.starts_with(f.as_str()) && trimmed.trim_end().len() == f.len() {
+                if let Some(drawing) = (kind == "chart").then(|| chart_text(src)).flatten() {
+                    out.push_str(&drawing);
+                }
+                out.push_str(&format!("> 📊 {kind} ‒ {web_link}\n"));
                 drawn = None;
+            } else {
+                src.push_str(line);
+                src.push('\n');
             }
             continue;
         }
@@ -119,8 +128,7 @@ pub fn prepare_markdown(src: &str, web_link: &str) -> String {
             let info = trimmed[mark.len()..].trim().to_ascii_lowercase();
             let kind = info.split_whitespace().next().unwrap_or_default();
             if DRAWN.contains(&kind) {
-                out.push_str(&format!("> 📊 {kind} ‒ {web_link}\n"));
-                drawn = Some(mark);
+                drawn = Some((mark, kind.to_string(), String::new()));
             } else {
                 out.push_str(line);
                 out.push('\n');
@@ -137,6 +145,101 @@ pub fn prepare_markdown(src: &str, web_link: &str) -> String {
         out.push('\n');
     }
     out
+}
+
+/// The widest a bar is drawn, in cells.
+const BAR: usize = 24;
+/// The widest a row's label is shown.
+const LABEL: usize = 20;
+/// The most rows drawn; the rest are counted.
+const ROWS: usize = 30;
+
+/// A ```` ```chart ```` body (attacca-web's `lib/chart-spec.ts`: `x`, `series`, `data`, `kind`,
+/// `title`) as a code block of horizontal bars, one per row and series, each with its value — and
+/// its share of the whole for a pie. `None` when it does not read, and only the web link is left.
+///
+/// **Every kind is drawn as bars** (user decision, 2026-12-05: "show as much of a graph as a CLI
+/// can"): the values are what a reader needs, and the line, the area and the slice are not.
+// shortcut: axes, annotations, stacking and negative values are not drawn (a negative value is an
+// empty bar beside its number); draw them if a report leans on one.
+fn chart_text(body: &str) -> Option<String> {
+    use crate::markdown::{display_width, truncate_to};
+    use serde_json::Value;
+    let spec: Value = serde_json::from_str(body).ok()?;
+    let x = spec["x"].as_str().unwrap_or("label");
+    let series: Vec<(&str, &str)> = spec["series"]
+        .as_array()?
+        .iter()
+        .filter_map(|s| match s {
+            Value::String(k) => Some((k.as_str(), k.as_str())),
+            Value::Object(o) => {
+                let key = o.get("key").or_else(|| o.get("field"))?.as_str()?;
+                let label = o.get("label").and_then(Value::as_str).filter(|l| !l.is_empty());
+                Some((key, label.unwrap_or(key)))
+            }
+            _ => None,
+        })
+        .collect();
+    let rows = spec["data"].as_array()?;
+    if series.is_empty() || rows.is_empty() {
+        return None;
+    }
+    let num = |v: &Value| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok());
+    let name = |r: &Value| match &r[x] {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        v => v.to_string(),
+    };
+    let values = || rows.iter().flat_map(|r| series.iter().filter_map(|(k, _)| num(&r[*k])));
+    let max = values().fold(0f64, f64::max);
+    let pie = spec["kind"] == "pie";
+    let total: Vec<f64> =
+        series.iter().map(|(k, _)| rows.iter().filter_map(|r| num(&r[*k])).sum()).collect();
+
+    let single = series.len() == 1;
+    let labels = rows.iter().map(name).chain(series.iter().map(|(_, l)| l.to_string()));
+    let width = labels.map(|l| display_width(&l)).max().unwrap_or(0).min(LABEL);
+    let pad = |t: &str| {
+        let t = truncate_to(t, width);
+        format!("{t}{}", " ".repeat(width.saturating_sub(display_width(&t))))
+    };
+    let bar = |v: f64| {
+        let cells =
+            if max > 0.0 { (v.max(0.0) / max * BAR as f64 * 8.0).round() as usize } else { 0 };
+        let mut b = "█".repeat(cells / 8);
+        b.push_str(["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"][cells % 8]);
+        format!("{b}{}", " ".repeat(BAR - display_width(&b)))
+    };
+    let shown = |v: Option<f64>, i: usize| match v {
+        None => "-".to_string(),
+        Some(v) if pie && total[i] > 0.0 => format!("{v} ({:.0}%)", v / total[i] * 100.0),
+        Some(v) => v.to_string(),
+    };
+
+    let title = spec["title"].as_str().unwrap_or("chart").replace('`', "'");
+    let mut out = format!("```📊 {title}\n");
+    for r in rows.iter().take(ROWS) {
+        if single {
+            let v = num(&r[series[0].0]);
+            out.push_str(&format!(
+                "{}  {} {}\n",
+                pad(&name(r)),
+                bar(v.unwrap_or(0.0)),
+                shown(v, 0)
+            ));
+            continue;
+        }
+        out.push_str(&format!("{}\n", truncate_to(&name(r), LABEL * 2)));
+        for (i, (key, label)) in series.iter().enumerate() {
+            let v = num(&r[*key]);
+            out.push_str(&format!("  {}  {} {}\n", pad(label), bar(v.unwrap_or(0.0)), shown(v, i)));
+        }
+    }
+    if rows.len() > ROWS {
+        out.push_str(&format!("… +{}\n", rows.len() - ROWS));
+    }
+    out.push_str("```\n");
+    Some(out)
 }
 
 /// The fence that opens a code block (three or more backticks or tildes), if this line is one.
@@ -212,6 +315,30 @@ mod tests {
         assert!(out.contains("mermaid"), "{out}");
         assert!(!out.contains("graph TD"), "{out}");
         assert!(out.contains("after"), "what follows the chart was lost: {out}");
+    }
+
+    /// **A chart is drawn as bars, with its numbers**, and the web link stays under it.
+    #[test]
+    fn a_chart_is_drawn_as_bars() {
+        let src = "```chart\n{\"kind\":\"pie\",\"title\":\"메모리\",\"x\":\"구분\",\
+                   \"series\":[{\"key\":\"GiB\"}],\"data\":[{\"구분\":\"사용\",\"GiB\":18},\
+                   {\"구분\":\"가용\",\"GiB\":6}]}\n```\nafter\n";
+        let out = prepare_markdown(src, LINK);
+        assert!(out.contains("```📊 메모리\n"), "{out}");
+        let used = out.lines().find(|l| l.starts_with("사용")).expect("a row per slice");
+        assert!(used.contains(&"█".repeat(BAR)) && used.ends_with("18 (75%)"), "{used:?}");
+        let free = out.lines().find(|l| l.starts_with("가용")).unwrap();
+        assert!(free.contains(&format!("{} ", "█".repeat(BAR / 3))), "{free:?}");
+        assert!(free.ends_with("6 (25%)"), "{free:?}");
+        assert!(out.contains(LINK) && out.contains("after"), "{out}");
+
+        let multi = "```chart\n{\"series\":[\"a\",\"b\"],\"data\":[{\"label\":\"q1\",\"a\":1,\"b\":2}]}\n```\n";
+        let out = prepare_markdown(multi, LINK);
+        assert!(out.contains("q1\n  a  "), "a row, then a line per series: {out}");
+        assert!(out.lines().any(|l| l.starts_with("  b  ") && l.ends_with(" 2")), "{out}");
+
+        let broken = prepare_markdown("```chart\nnot json\n```\n", LINK);
+        assert_eq!(broken, format!("> 📊 chart ‒ {LINK}\n"), "unreadable leaves the link");
     }
 
     #[test]

@@ -62,6 +62,25 @@ pub fn safe_url(url: &str) -> Option<&str> {
     matches!(scheme.as_str(), "http" | "https" | "mailto").then_some(url)
 }
 
+/// The scheme a link to a project document carries on screen (`doc:docs/journal/…md`). The app
+/// opens it itself (`app::open_target`); it never reaches the terminal or the OS.
+pub const DOC_SCHEME: &str = "doc:";
+
+/// A project document's path, if `text` names one: a relative `docs/…` path with no blank and no
+/// scheme, as an agent writes a journal or decision file it kept (`docs_append`). A leading `./`
+/// or `/` is let go.
+pub fn doc_path(text: &str) -> Option<&str> {
+    let t = text.trim();
+    let t = t.strip_prefix("./").or_else(|| t.strip_prefix('/')).unwrap_or(t);
+    let ok = t.starts_with("docs/")
+        && t.len() > "docs/".len()
+        && !t.ends_with('/')
+        && !t.contains(':')
+        && !t.contains("..")
+        && !t.chars().any(|c| c.is_whitespace() || c.is_control());
+    ok.then_some(t)
+}
+
 /// `text` cut at the bare `http://` and `https://` addresses in it: each piece, and the address
 /// when the piece is one.
 ///
@@ -147,6 +166,17 @@ struct Piece {
 }
 
 pub fn render_rich(src: &str, width: u16) -> Rendered {
+    render_with(src, width, false)
+}
+
+/// For a document read on its own (an artifact's panel): **a blank line between top-level blocks**
+/// — paragraphs, headings, tables, code, lists, quotes. A conversation stays packed; a report set
+/// solid read as one wall of text (user report, 2026-12-05).
+pub fn render_spaced(src: &str, width: u16) -> Vec<Line<'static>> {
+    render_with(src, width, true).lines
+}
+
+fn render_with(src: &str, width: u16, spaced: bool) -> Rendered {
     let owned;
     let src = match optimistic_table(src) {
         Some(fixed) => {
@@ -207,6 +237,25 @@ pub fn render_rich(src: &str, width: u16) -> Rendered {
     // Merged, because the parser hands a run of text over in pieces wherever a `_` or `*` might
     // have opened emphasis — and an address cut there is not an address (`bare_urls`).
     for event in pulldown_cmark::TextMergeStream::new(parser) {
+        let block = matches!(
+            event,
+            Event::Start(
+                Tag::Paragraph
+                    | Tag::Heading { .. }
+                    | Tag::Table(_)
+                    | Tag::CodeBlock(_)
+                    | Tag::BlockQuote(_)
+                    | Tag::List(_)
+            ) | Event::Rule
+        );
+        if spaced && block && lists.is_empty() && quote == 0 && table.is_none() {
+            flush_at!("", false);
+            if out.last().is_some_and(|l| l.width() > 0) {
+                out.push(Line::default());
+                out_links.push(Vec::new());
+                out_prefix.push(0);
+            }
+        }
         match event {
             Event::Start(Tag::Heading { .. }) => {
                 styles.push(style);
@@ -320,9 +369,20 @@ pub fn render_rich(src: &str, width: u16) -> Rendered {
                 if let Some(tb) = &mut table {
                     tb.cell.push_str(&t);
                 } else {
+                    // **A project document named in code is a link to it too**: agents write
+                    // `docs/journal/….md` as code far more often than as a link.
+                    let doc = cur_link.is_none().then(|| doc_path(&t)).flatten();
+                    let style = Style::default().fg(theme::accent());
                     buf.push(Piece {
-                        span: Span::styled(t.to_string(), Style::default().fg(theme::accent())),
-                        url: cur_link.clone(),
+                        span: Span::styled(
+                            t.to_string(),
+                            if doc.is_some() {
+                                style.add_modifier(Modifier::UNDERLINED)
+                            } else {
+                                style
+                            },
+                        ),
+                        url: cur_link.clone().or_else(|| doc.map(|p| format!("{DOC_SCHEME}{p}"))),
                     });
                 }
             }
@@ -357,7 +417,11 @@ pub fn render_rich(src: &str, width: u16) -> Rendered {
             // A link. Its text renders styled (underlined) and **its URL rides along** so the
             // drawing side can wrap the cells in OSC 8 — that is what makes Ctrl+click open it.
             Event::Start(Tag::Link { dest_url, .. }) => {
-                cur_link = safe_url(&dest_url).map(str::to_string);
+                // **A link to a project document opens it** (2026-12-05): an agent links the
+                // journal entry it wrote, and that is a path, not a web address.
+                cur_link = safe_url(&dest_url)
+                    .map(str::to_string)
+                    .or_else(|| doc_path(&dest_url).map(|p| format!("{DOC_SCHEME}{p}")));
                 // Restored when the link ends, so a link inside a quote leaves the rest of the
                 // quote in the quote's colour.
                 styles.push(style);
@@ -952,6 +1016,25 @@ impl Fill<'_> {
 }
 
 /// Splits by word without dropping spaces — dropping them glues sentences together.
+/// **Whether a line may break on either side of this cluster** — only in the scripts written
+/// without spaces between words: Chinese characters, kana, their punctuation and fullwidth forms.
+///
+/// **Hangul is not one of them** (user decision, 2026-12-05: break by word in every language).
+/// Every wide cluster used to count, so Korean broke inside a word — `한글입` / `니다` — where it
+/// has a space to break at like English does.
+pub fn breaks_anywhere(g: &str) -> bool {
+    g.chars().next().is_some_and(|c| {
+        matches!(c as u32,
+            0x3000..=0x303F // CJK symbols and punctuation
+            | 0x3040..=0x30FF // hiragana, katakana
+            | 0x3400..=0x4DBF // CJK extension A
+            | 0x4E00..=0x9FFF // CJK unified ideographs
+            | 0xF900..=0xFAFF // CJK compatibility ideographs
+            | 0xFF00..=0xFFEF // fullwidth forms
+            | 0x20000..=0x3FFFF) // CJK extensions B and on
+    })
+}
+
 fn split_keeping_spaces(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -962,12 +1045,14 @@ fn split_keeping_spaces(s: &str) -> Vec<String> {
                 out.push(std::mem::take(&mut cur));
             }
             out.push(" ".to_string());
-        } else {
-            cur.push_str(g);
-            // Fullwidth has no word boundaries — it must be cut per character to stay within width.
-            if g.len() > 1 && display_width(&cur) >= 2 {
+        } else if breaks_anywhere(g) {
+            // A script written without spaces is a word per character.
+            if !cur.is_empty() {
                 out.push(std::mem::take(&mut cur));
             }
+            out.push(g.to_string());
+        } else {
+            cur.push_str(g);
         }
     }
     if !cur.is_empty() {
@@ -1495,6 +1580,57 @@ mod tests {
         assert_eq!(split_glued_rows("```\n| grep x || true\n```"), None);
         // Outside a fence both still do their job.
         assert!(split_glued_rows("```\n```\n| a || b |").is_some());
+    }
+
+    /// **A line breaks between words in every language** (user decision, 2026-12-05): Korean
+    /// and English alike, never inside a word that fits a line of its own; Chinese, written with
+    /// no spaces, still breaks between characters.
+    #[test]
+    fn a_line_breaks_between_words_in_every_language() {
+        let text = |src: &str, w| {
+            render(src, w).iter().map(|l| l.to_string().trim_end().to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(text("이것은 한글입니다.", 13), ["이것은", "한글입니다."]);
+        assert_eq!(text("This is English.", 11), ["This is", "English."]);
+        assert_eq!(text("un café crème", 9), ["un café", "crème"]);
+        assert_eq!(text("这是中文句子", 8), ["这是中文", "句子"]);
+    }
+
+    /// **A project document, linked or named in code, is a link the app opens.**
+    #[test]
+    fn a_project_document_is_a_link() {
+        let links = |src: &str| {
+            render_rich(src, 80).links.into_iter().flatten().map(|l| l.url).collect::<Vec<_>>()
+        };
+        let doc = "doc:docs/journal/2026-12-05.md";
+        assert_eq!(links("log in `docs/journal/2026-12-05.md`."), vec![doc]);
+        assert_eq!(links("[log](docs/journal/2026-12-05.md)"), vec![doc]);
+        assert_eq!(
+            links("[`./docs/journal/2026-12-05.md`](./docs/journal/2026-12-05.md)"),
+            vec![doc]
+        );
+        for not in
+            ["`src/main.rs`", "`docs/`", "`docs/a b.md`", "`docs/../x.md`", "[x](javascript:1)"]
+        {
+            assert!(links(not).is_empty(), "{not}");
+        }
+    }
+
+    /// **A document has a blank line between its blocks; a conversation stays packed.**
+    #[test]
+    fn a_document_has_a_blank_line_between_blocks() {
+        let src = "# Title\none\n\n| a |\n|---|\n| 1 |\n\n- x\n- y\n\nend\n";
+        let text = |lines: Vec<Line>| lines.iter().map(Line::to_string).collect::<Vec<_>>();
+        let spaced = text(render_spaced(src, 40));
+        let at = |w: &str| spaced.iter().position(|l| l.contains(w)).unwrap();
+        for (above, below) in [("Title", "one"), ("one", "┌"), ("└", "x"), ("y", "end")] {
+            assert_eq!(spaced[at(below) - 1], "", "no blank above {below:?}: {spaced:#?}");
+            assert!(at(above) < at(below));
+        }
+        assert_eq!(at("y"), at("x") + 1, "a list stays packed inside: {spaced:#?}");
+        assert!(!spaced[0].is_empty() && !spaced.last().unwrap().is_empty(), "{spaced:#?}");
+        let packed = text(render(src, 40));
+        assert!(!packed.iter().any(String::is_empty), "{packed:#?}");
     }
 
     #[test]

@@ -10,7 +10,6 @@ use zyris_code::app::{apply, Action, Frame as AppFrame, State};
 use zyris_code::event::{Entry, EntryKind};
 use zyris_code::markdown::display_width;
 use zyris_code::widgets;
-use zyris_code::widgets::activity::BLINK_HALF_MS;
 
 /// A write sink that counts the bytes that went out. Same trick as `perf.rs` — hook the real crossterm backend to a memory
 /// buffer and see **whether a wide trailing cell actually goes out on the wire**. Looking only at the cell buffer
@@ -584,29 +583,42 @@ fn a_broken_connection_is_always_said_out_loud() {
     assert!(screen.contains("연결 중"), "{screen}");
 }
 
-/// The status line is fifth from the bottom: bottom bar · divider · input box · divider · **status line**.
-const ACTIVITY_FROM_BOTTOM: usize = 5;
+/// The folder line is fourth from the bottom: bottom bar · divider · input box · **folder line**.
+const STRIP_FROM_BOTTOM: usize = 4;
 
-/// What's happening now sits **between** the chat and the input box — a blank line above, the input box's divider below.
+/// **No activity line** (user decision, 2026-12-05): the folder line under the conversation
+/// ends with `Esc 중단` while a turn runs, and with nothing when idle.
 #[test]
-fn what_is_happening_now_sits_between_the_chat_and_the_input_box() {
+fn the_folder_line_ends_with_the_stop_key_while_working() {
     let mut s = State::new();
     s.lang = zyris_code::lang::Lang::Ko;
     s.connected = true;
-    let screen = dump(&mut s, 40, 12);
+    let screen = dump(&mut s, 60, 12);
     let lines: Vec<&str> = screen.lines().collect();
-    let at = lines.len() - ACTIVITY_FROM_BOTTOM;
-    assert!(lines[at].contains("대기 중"), "the status line is not in its place:\n{screen}");
-    assert!(lines[at - 1].trim().is_empty(), "it is not separated from the transcript:\n{screen}");
-    assert!(lines[at + 1].starts_with('─'), "the line right below is not a rule:\n{screen}");
+    let strip = lines[lines.len() - STRIP_FROM_BOTTOM];
+    assert!(strip.starts_with('─'), "the folder line is not in its place:\n{screen}");
+    assert!(!screen.contains("대기 중") && !strip.contains("Esc"), "{screen}");
 
     s.running = true;
-    let screen = dump(&mut s, 40, 12);
+    let screen = dump(&mut s, 60, 12);
     let lines: Vec<&str> = screen.lines().collect();
-    assert!(
-        lines[lines.len() - ACTIVITY_FROM_BOTTOM].contains("작업 중"),
-        "작업 중이 안 뜬다:\n{screen}"
-    );
+    let strip = lines[lines.len() - STRIP_FROM_BOTTOM];
+    assert!(strip.trim_end().ends_with("─ Esc 중단 ─"), "{screen}");
+    assert!(!screen.contains("작업 중"), "{screen}");
+}
+
+/// **The plan is in the sidebar** (user decision, 2026-12-05), named with how far along it is,
+/// and no longer under the conversation.
+#[test]
+fn the_plan_is_listed_in_the_sidebar() {
+    let mut s = State::new();
+    s.lang = zyris_code::lang::Lang::Ko;
+    s.connected = true;
+    planned(&mut s, 1, "테스트 고치기", "completed");
+    planned(&mut s, 2, "빌드 돌리기", "in_progress");
+    let screen = dump(&mut s, 120, 14);
+    assert!(screen.contains("┌─ 할 일 1/2 ─"), "{screen}");
+    assert!(screen.contains("2. 빌드 돌리기"), "{screen}");
 }
 
 /// Puts one task on the session's plan, the way the server does: a `todo_add` tool call.
@@ -634,23 +646,6 @@ fn planned(state: &mut State, seq: i64, content: &str, status: &str) {
     );
 }
 
-/// **How far along the plan is rides on the line that says what is happening.** Otherwise nothing
-/// on screen says the todo list exists, and the key that opens it is one nobody would press.
-#[test]
-fn the_activity_line_counts_the_plan_beside_what_it_is_doing() {
-    let mut s = State::new();
-    s.lang = zyris_code::lang::Lang::Ko;
-    s.connected = true;
-    s.running = true;
-    planned(&mut s, 1, "테스트 고치기", "completed");
-    planned(&mut s, 2, "빌드 돌리기", "pending");
-    let screen = dump(&mut s, 40, 12);
-    let lines: Vec<&str> = screen.lines().collect();
-    let at = lines.len() - ACTIVITY_FROM_BOTTOM;
-    assert!(lines[at].contains("작업 중"), "{screen}");
-    assert!(lines[at].contains("(1/2)"), "the plan is not counted:\n{screen}");
-}
-
 /// **A session with no plan says nothing about one.** An empty `(0/0)` on every screen is noise.
 #[test]
 fn a_session_without_a_plan_shows_no_count() {
@@ -659,30 +654,6 @@ fn a_session_without_a_plan_shows_no_count() {
     s.connected = true;
     let screen = dump(&mut s, 40, 12);
     assert!(!screen.contains("(0/0)"), "{screen}");
-}
-
-/// **The plan opens under the line that counted it, and takes its room from the conversation.**
-/// The input box and the bottom bar must stay exactly where they were — the room a person types
-/// in cannot shrink because the agent wrote itself a longer list.
-#[test]
-fn the_plan_unfolds_under_the_line_that_counts_it() {
-    let mut s = State::new();
-    s.lang = zyris_code::lang::Lang::Ko;
-    s.connected = true;
-    planned(&mut s, 1, "테스트 고치기", "completed");
-    planned(&mut s, 2, "빌드 돌리기", "in_progress");
-    let folded = dump(&mut s, 40, 14);
-    assert!(!folded.contains("1. 테스트 고치기"), "it must start folded:\n{folded}");
-
-    apply(&mut s, &Action::ToggleTodos);
-    let screen = dump(&mut s, 40, 14);
-    let lines: Vec<&str> = screen.lines().collect();
-    let at = lines.iter().position(|l| l.contains("대기 중")).expect(&screen);
-    assert!(lines[at + 1].contains("1. 테스트 고치기"), "{screen}");
-    assert!(lines[at + 2].contains("2. 빌드 돌리기"), "{screen}");
-    // Everything below the plan is where it always was.
-    assert!(lines[lines.len() - 2].starts_with('─'), "the rule moved:\n{screen}");
-    assert!(lines[lines.len() - 1].contains("Work"), "the bottom bar moved:\n{screen}");
 }
 
 /// **The `/github` screen draws both rows and never the token.** A form whose pure side is right
@@ -850,9 +821,10 @@ fn the_quit_hint_wins_over_everything_else() {
     let screen = dump(&mut s, 60, 12);
     assert!(screen.contains("한 번 더"), "no quit hint:\n{screen}");
     let lines: Vec<&str> = screen.lines().collect();
+    let strip = lines[lines.len() - STRIP_FROM_BOTTOM];
     assert!(
-        !lines[lines.len() - ACTIVITY_FROM_BOTTOM].contains("작업 중"),
-        "작업 중이 안내를 덮었다:\n{screen}"
+        strip.contains("한 번 더") && !strip.contains("Esc"),
+        "the hint is not on the folder line:\n{screen}"
     );
 }
 
@@ -875,39 +847,6 @@ fn light_theme_palette_is_selected_explicitly() {
     assert_ne!(dark.text(), light.text());
     assert_ne!(dark.bg(), light.bg());
     assert_eq!(theme::current(), before, "selecting a test palette changed global state");
-}
-
-/// The dot blinks only while working. A still dot can't say anything is running, and
-/// blinking while idle would make it look like something is going on.
-#[test]
-fn the_dot_blinks_only_while_working() {
-    // The dot is the **leftmost cell** of the status line.
-    const DOT_X: u16 = 0;
-    const H: u16 = 12;
-    let y = H - ACTIVITY_FROM_BOTTOM as u16;
-
-    let mut s = State::new();
-    s.connected = true;
-
-    // **The phase comes from a clock now**, so a test moves the origin back rather than sleeping —
-    // the same way the breath's tests pick a phase.
-    let phase = |s: &mut State, ms: u64| {
-        s.blink_origin = std::time::Instant::now() - std::time::Duration::from_millis(ms);
-    };
-
-    s.running = false;
-    phase(&mut s, 0);
-    let idle_a = cell_fg(&mut s, 40, H, DOT_X, y);
-    phase(&mut s, BLINK_HALF_MS);
-    let idle_b = cell_fg(&mut s, 40, H, DOT_X, y);
-    assert_eq!(idle_a, idle_b, "the dot blinks while idle");
-
-    s.running = true;
-    phase(&mut s, 0);
-    let on = cell_fg(&mut s, 40, H, DOT_X, y);
-    phase(&mut s, BLINK_HALF_MS);
-    let off = cell_fg(&mut s, 40, H, DOT_X, y);
-    assert_ne!(on, off, "the dot does not blink while working");
 }
 
 /// The mode and agent sit at the left of the bottom bar, in a fixed spot.
@@ -2149,12 +2088,13 @@ fn a_running_command_shows_on_screen_as_work() {
         &Action::Frame(AppFrame::ExecStart { id: 1, tool: "exec".into(), session: None }),
     );
     let screen = dump(&mut s, 80, 12);
-    assert!(screen.contains("작업 중…"), "what is happening is not visible:\n{screen}");
+    // No activity line any more (2026-12-05): the stop key at the end of the folder line says it.
+    assert!(screen.contains("Esc 중단"), "what is happening is not visible:\n{screen}");
 }
 
 /// It disappears when done. If it lingered, it would overlap the next one.
 #[test]
-fn a_finished_command_leaves_the_activity_line() {
+fn a_finished_command_leaves_the_screen() {
     let mut s = State::new();
     s.lang = zyris_code::lang::Lang::Ko;
     s.connected = true;
@@ -2167,7 +2107,7 @@ fn a_finished_command_leaves_the_activity_line() {
     let screen = dump(&mut s, 80, 12);
     assert!(!screen.contains("exec"), "a finished command is still shown:\n{screen}");
     assert!(
-        screen.contains("작업 중…"),
+        screen.contains("Esc 중단"),
         "the turn is still running but nothing is said:\n{screen}"
     );
 }
@@ -2212,7 +2152,7 @@ fn a_running_tool_takes_the_activity_line_as_work() {
 /// **It must be visible that Ctrl+C landed.** Until the server replies, the status stays "working",
 /// and if nothing changes on screen in the meantime, the user thinks it didn't register and presses again.
 #[test]
-fn asking_to_stop_shows_on_the_activity_line() {
+fn asking_to_stop_shows_on_the_folder_line() {
     let mut s = State::new();
     s.connected = true;
     apply(&mut s, &Action::Frame(AppFrame::Status { running: true }));
@@ -2426,7 +2366,7 @@ fn the_create_row_is_ruled_off_from_the_sessions() {
     s.picker = Some(long_session_list(3));
     let screen = dump(&mut s, 80, 24);
     let lines: Vec<&str> = screen.lines().collect();
-    let at = lines.iter().position(|l| l.contains("새 쓰레드")).expect("no create row");
+    let at = lines.iter().position(|l| l.contains("새 채팅")).expect("no create row");
     assert!(lines[at + 1].contains('─'), "no rule:\n{screen}");
 }
 
@@ -2439,7 +2379,7 @@ fn the_create_row_is_coloured_apart_from_the_list() {
     // The box is centered (width 64), and the inner text starts after `❯ `.
     const LABEL_X: u16 = 8 + 1 + 2;
     let screen = dump(&mut s, 80, 24);
-    let top = screen.lines().position(|l| l.contains("새 쓰레드")).unwrap() as u16;
+    let top = screen.lines().position(|l| l.contains("새 채팅")).unwrap() as u16;
     let create = cell_fg(&mut s, 80, 24, LABEL_X, top);
     let session = cell_fg(&mut s, 80, 24, LABEL_X, top + 2);
     assert_eq!(

@@ -162,12 +162,23 @@ impl Github {
                 .map(|body| fold_checks(&body))
                 .unwrap_or_default(),
         };
+        let merged = pull.get("merged_at").is_some_and(|m| !m.is_null());
+        let open = text_at(&pull, "state") == "open";
+        // `null` while GitHub is still computing it, which it starts on this very read.
+        let mergeable = pull.get("mergeable").and_then(Value::as_bool);
+        let held = matches!(
+            text_at(&pull, "mergeable_state").as_str(),
+            "dirty" | "blocked" | "behind" | "draft"
+        );
         Ok(Some(crate::repo::Pull {
             number,
+            blocked: !merged && (!open || mergeable == Some(false) || held),
+            deciding: !merged && open && mergeable.is_none(),
+            url: text_at(&pull, "html_url"),
             added: pull.get("additions").and_then(Value::as_u64).unwrap_or_default() as usize,
             removed: pull.get("deletions").and_then(Value::as_u64).unwrap_or_default() as usize,
             checks,
-            merged: pull.get("merged_at").is_some_and(|m| !m.is_null()),
+            merged,
         }))
     }
 
