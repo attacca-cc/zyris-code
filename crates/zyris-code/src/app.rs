@@ -1234,6 +1234,12 @@ impl State {
         fold.user_touched = true;
         let now = fold.open;
         self.view_open.insert(seq, now);
+        // **Opening grows downward** (user decision, 2026-12-05). A view stuck to the bottom
+        // followed the new lines and slid everything above, the line just clicked included, up
+        // the screen; let go of the bottom where it is and the rows above stay put.
+        if now {
+            self.scroll.stick = false;
+        }
         // **Opening fades in; closing snaps shut.** An arrival is lines already laid out, so they
         // only have to be drawn washed out and brought up. A departure was given a fade of its own
         // once, and it was the thing that smeared a fade across the whole screen: it meant keeping
@@ -9984,6 +9990,20 @@ mod tests {
     /// node laid out while its body left, and that was the version that smeared a fade over the
     /// whole screen — drawing lines the layout had dropped and putting them back. Closing now just
     /// snaps shut: the fold flips, nothing is drawn for it, and the screen goes quiet at once.
+    /// Opening a fold at the bottom lets go of the bottom, so the clicked line stays where it was
+    /// and the body opens below it.
+    #[test]
+    fn opening_a_fold_keeps_the_view_where_it_is() {
+        let mut s = state();
+        s.scroll.on_content(100, 10);
+        let top = s.scroll.top;
+        s.view_open.insert(7, false);
+        s.flip_fold(7);
+        assert!(!s.scroll.stick, "the view still follows the bottom");
+        s.scroll.on_content(140, 10);
+        assert_eq!(s.scroll.top, top, "opening slid the view");
+    }
+
     #[test]
     fn closing_a_fold_snaps_it_shut_without_a_fade() {
         let mut s = state();
