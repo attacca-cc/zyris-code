@@ -246,39 +246,6 @@ pub fn ascii_stand_in(cell: &str) -> Option<&'static str> {
     })
 }
 
-/// Whether the terminal, asked at startup, drew an Ambiguous character two columns wide.
-static MEASURED_WIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Records what the startup probe measured, for [`Caps::detect`] to use when
-/// `$ZYRIS_CODE_AMBIGUOUS_WIDE` says nothing.
-///
-/// **Measured, because asking the person was not enough.** A terminal that draws these wide pushed
-/// the rest of a row right, and with the sidebar beside the conversation that push lands on the
-/// sidebar's border and stays there (reported 2026-12-05).
-pub fn measured_ambiguous_wide(wide: bool) {
-    MEASURED_WIDE.store(wide, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// What a cursor position report says about one Ambiguous character drawn at column 1:
-/// the cursor at column 3 means it took two columns, at 2 one. `None` without a report.
-pub fn ambiguous_wide_from_reply(resp: &[u8]) -> Option<bool> {
-    let mut rest = resp;
-    while let Some(i) = rest.windows(2).position(|w| w == b"\x1b[") {
-        let tail = &rest[i + 2..];
-        let end = tail.iter().position(|b| !(b.is_ascii_digit() || *b == b';'))?;
-        if tail[end] == b'R' {
-            let col = std::str::from_utf8(&tail[..end]).ok()?.split(';').nth(1)?;
-            return match col.parse::<u16>().ok()? {
-                3 => Some(true),
-                2 => Some(false),
-                _ => None,
-            };
-        }
-        rest = &tail[end..];
-    }
-    None
-}
-
 /// Why the screen cannot be drawn here, if it cannot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoScreen {
@@ -327,12 +294,7 @@ impl Caps {
     /// Reads the real environment.
     pub fn detect() -> Caps {
         let get = |k: &str| std::env::var(k).ok();
-        let mut caps = Caps::from_env(&|k| get(k));
-        // Unset, the terminal's own answer at startup decides (`measured_ambiguous_wide`).
-        if override_of(get("ZYRIS_CODE_AMBIGUOUS_WIDE").as_deref()).is_none() {
-            caps.ambiguous_wide = MEASURED_WIDE.load(std::sync::atomic::Ordering::Relaxed);
-        }
-        caps
+        Caps::from_env(&|k| get(k))
     }
 
     /// The whole decision, over a lookup the tests can drive.
@@ -537,15 +499,6 @@ mod tests {
 
     /// **Only the cells a wide-ambiguous terminal would draw in two columns are swapped**, and only
     /// for something one column wide. Hangul, ASCII and the app's own narrow glyphs are untouched.
-    #[test]
-    fn the_startup_probe_tells_a_wide_terminal_from_a_narrow_one() {
-        let around =
-            |cpr: &str| format!("\x1b]11;rgb:0000/0000/0000\x1b\\\x1b[?1u{cpr}\x1b[?62;22c");
-        assert_eq!(ambiguous_wide_from_reply(around("\x1b[1;3R").as_bytes()), Some(true));
-        assert_eq!(ambiguous_wide_from_reply(around("\x1b[1;2R").as_bytes()), Some(false));
-        assert_eq!(ambiguous_wide_from_reply(around("").as_bytes()), None, "no report, no verdict");
-    }
-
     #[test]
     fn an_ambiguous_cell_gets_a_one_column_stand_in() {
         assert_eq!(narrow_stand_in("—"), Some("-"));
