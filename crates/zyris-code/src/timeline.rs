@@ -494,6 +494,10 @@ impl Timeline {
                     out.push(Item::Error { seq, message: message.clone() });
                 }
                 EntryKind::Subagent { status, summary } => {
+                    // **A subagent's answer is a message, so it closes the stretch of working**
+                    // (user decision, 2026-12-05): the reasoning after it — waiting on it, using
+                    // it — opens a card of its own below it, in the order it happened.
+                    open_work = None;
                     out.push(Item::Subagent { seq, status: *status, summary: summary.clone() });
                 }
                 EntryKind::Question { steps, answered } => {
@@ -1436,6 +1440,31 @@ mod tests {
                 detail: crate::tool_view::Detail::None,
             },
         )
+    }
+
+    /// **A subagent's answer cuts the card**: the reasoning before it, the answer, then the
+    /// reasoning after it in a card of its own — in the order it happened.
+    #[test]
+    fn a_subagent_answer_stands_between_two_cards() {
+        let mut t = Timeline::new();
+        let think =
+            |seq, text: &str| e(seq, EntryKind::Thinking { title: None, text: text.into() });
+        t.upsert(think(1, "찾는 중"));
+        t.upsert(tool_at(2, "delegate_to_subagent", "a"));
+        t.upsert(e(
+            3,
+            EntryKind::Subagent {
+                status: crate::event::SubagentStatus::Completed,
+                summary: "결과".into(),
+            },
+        ));
+        t.upsert(think(4, "대기 중"));
+        t.upsert(tool_at(5, "subagent_wait", ""));
+        let got = shape(&mut t);
+        assert_eq!(got.len(), 3, "{got:#?}");
+        assert!(got[0].starts_with("card[") && got[0].contains("delegate_to_subagent"), "{got:#?}");
+        assert!(got[1].starts_with("Subagent"), "{got:#?}");
+        assert!(got[2].contains("think 대기 중") && got[2].contains("subagent_wait"), "{got:#?}");
     }
 
     /// The shape of the items, for asserting on a whole build at once.

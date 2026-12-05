@@ -89,6 +89,9 @@ fn fold_of(folds: &Folds, seq: i64) -> Fold {
     folds.get(&seq).copied().unwrap_or_default()
 }
 
+/// How many lines of a finished subagent's answer show before it is opened.
+const SUBAGENT_LINES: usize = 3;
+
 /// What a reasoning chip is called.
 ///
 /// **The server's title wins.** `agent_runtime.rs` labels each block with a small model and updates
@@ -254,6 +257,9 @@ type Affecting = Vec<(i64, bool)>;
 
 fn affecting(item: &Item, folds: &Folds, running: bool) -> Affecting {
     let at = |seq: i64, k: NodeKind| (seq, effective_open(k, &fold_of(folds, seq), running));
+    if let Item::Subagent { seq, .. } = item {
+        return vec![(*seq, fold_of(folds, *seq).open)];
+    }
     let Item::Work { seq, parts, .. } = item else {
         // Nothing else folds; its own seq stands in so the vector is never empty.
         return vec![(item.seq(), true)];
@@ -819,7 +825,7 @@ fn make(item: &Item, width: u16, folds: &Folds, turn: Turn, lang: crate::lang::L
         // could be read off it (2026-09-18, issue #32). It wears a head of its own now, in the
         // accent colour, and the sentence under it is ordinary text: the one thing on this row
         // worth reading.
-        Item::Subagent { status, summary, .. } => {
+        Item::Subagent { seq, status, summary } => {
             // **The head says which of the three it is**, because the same event arrives when the
             // subagent starts and again, updated in place, when it ends: without the status the row
             // read the same while the subagent was still working as it did once it was done
@@ -829,27 +835,50 @@ fn make(item: &Item, width: u16, folds: &Folds, turn: Turn, lang: crate::lang::L
                 crate::event::SubagentStatus::Completed => (theme::success(), lang.subagent_done()),
                 crate::event::SubagentStatus::Failed => (theme::danger(), lang.subagent_failed()),
             };
+            // The sentence is markdown like every other sentence the agent writes: a subagent
+            // that hands back a list or a code span must not show the raw `**` for it.
+            let rendered = markdown::render_rich(summary, body_width(width).saturating_sub(2));
+            // **A finished answer shows its first lines and opens on a click** (user decision,
+            // 2026-12-05): a long report pushed the turn's own answer off the screen. One still
+            // running is a line of progress and is shown as it is.
+            let folds_away = *status != crate::event::SubagentStatus::Running
+                && rendered.lines.len() > SUBAGENT_LINES;
+            let open = fold_of(folds, *seq).open;
+            let shown = if folds_away && !open { SUBAGENT_LINES } else { rendered.lines.len() };
+            let first = out.len();
             out.push(Line::from(vec![
                 Span::styled("└ ", Style::default().fg(colour)),
                 Span::styled(
                     format!("{}  ∙  {word}", lang.subagent_head()),
                     Style::default().fg(colour).add_modifier(Modifier::BOLD),
                 ),
+                Span::styled(
+                    match (folds_away, open) {
+                        (false, _) => "",
+                        (true, false) => "  ▸",
+                        (true, true) => "  ▾",
+                    },
+                    theme::muted(),
+                ),
             ]));
             links.push(Vec::new());
             body.push(2);
-            // The sentence is markdown like every other sentence the agent writes: a subagent
-            // that hands back a list or a code span must not show the raw `**` for it.
-            let rendered = markdown::render_rich(summary, body_width(width).saturating_sub(2));
             let md = rendered.prefix.clone();
-            for (li, line) in rendered.lines.into_iter().enumerate() {
+            for (li, line) in rendered.lines.into_iter().enumerate().take(shown) {
                 let mut spans = vec![pad(), pad()];
                 let prefix_w =
                     spans.iter().map(|s| markdown::display_width(&s.content)).sum::<usize>();
                 spans.extend(line.spans);
+                if li + 1 == shown && shown < rendered.links.len() {
+                    spans.push(Span::styled(" …", theme::muted()));
+                }
                 out.push(Line::from(spans));
                 links.push(shift_links(&rendered.links[li], prefix_w));
                 body.push(text_start(prefix_w, &md, li));
+            }
+            // Every line of it is the fold's target, the cut-off text most of all.
+            if folds_away {
+                heads.extend((first..out.len()).map(|line| (line, *seq)));
             }
         }
         // **What a run came to, in the agent's own words.** A row of the conversation — the same
@@ -2176,6 +2205,35 @@ mod tests {
             "the reasoning body is not dimmed: {:?}",
             line.spans.iter().map(|s| (s.content.clone(), s.style.fg)).collect::<Vec<_>>()
         );
+    }
+
+    /// A finished subagent's long answer shows three lines and `…`, every line of it opens it,
+    /// and opened it shows all of it. One still running is never cut.
+    #[test]
+    fn a_long_subagent_answer_folds_to_three_lines() {
+        let summary = (1..=6).map(|i| format!("line {i}\n\n")).collect::<String>();
+        let item = |status| Item::Subagent { seq: 9, status, summary: summary.clone() };
+        let done = [item(crate::event::SubagentStatus::Completed)];
+
+        let shut = rows(&done, 60, &Folds::new(), crate::lang::Lang::En);
+        let text = plain(&shut).join("\n");
+        assert!(text.contains("line 3") && !text.contains("line 4"), "{text}");
+        assert!(text.contains('…') && text.contains('▸'), "{text}");
+        assert!(
+            shut.cards.values().all(|seq| *seq == 9) && shut.cards.len() >= 4,
+            "{:?}",
+            shut.cards
+        );
+
+        let mut folds = Folds::new();
+        folds.insert(9, Fold { open: true, user_touched: true });
+        let open = plain(&rows(&done, 60, &folds, crate::lang::Lang::En)).join("\n");
+        assert!(open.contains("line 6") && !open.contains('…') && open.contains('▾'), "{open}");
+
+        let running = [item(crate::event::SubagentStatus::Running)];
+        let live = rows(&running, 60, &Folds::new(), crate::lang::Lang::En);
+        assert!(plain(&live).join("\n").contains("line 6"));
+        assert!(live.cards.is_empty(), "a running subagent became clickable");
     }
 
     /// An error must never pass quietly.
