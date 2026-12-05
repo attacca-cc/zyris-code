@@ -104,7 +104,7 @@ pub const DEFAULT_AGENT: &str = "Main Agent";
 /// POST /api/zyris/v1/device/authorize {"scopes":[…,"nodes:write"], …}
 ///   → 422 … unknown variant `nodes:write`, expected one of `agents:read`, … `events:read`
 /// ```
-pub const REQUIRED_SCOPES: [&str; 12] = [
+pub const REQUIRED_SCOPES: [&str; 13] = [
     "agents:read",
     "projects:read",
     // Used by the project form. Re-added after checking the deployed build on 2026-08-03 — it was 200.
@@ -124,8 +124,11 @@ pub const REQUIRED_SCOPES: [&str; 12] = [
     // ```
     "jobs:read",
     "jobs:write",
-    // The sidebar's artifact list (`list_artifacts`) and fetching one (`request_file`). Both
-    // known to attacca since 2026-07; a login from before 2026-12-05 re-approves once for them.
+    // The sidebar's artifact list (`list_artifacts`), the same scope attacca's REST API reads
+    // artifacts under.
+    "artifacts:read",
+    // Fetching an artifact's file (`request_file`). Known to attacca since 2026-07; a login from
+    // before 2026-12-05 re-approves once for these.
     "files:read",
     // Publishing this node's p2p address, so attacca can dial it to hand an artifact over
     // (`peer_challenge`, `peer_publish_signed`). Known to attacca since 2026-08-10.
