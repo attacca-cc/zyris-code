@@ -818,6 +818,25 @@ fn make(item: &Item, width: u16, folds: &Folds, turn: Turn, lang: crate::lang::L
             links.push(Vec::new());
             body.push(2);
         }
+        // The welcome banner: the mark in the accent colour, each line of `text` beside it.
+        Item::Banner { text, .. } => {
+            const MARK: [&str; 4] = ["       ▟▛▄ ", "       █   ", "▗▄▄▟████▘  ", "   ▘▘ ▝▝   "];
+            let room = (width as usize).saturating_sub(markdown::display_width(MARK[0]));
+            let mut said = text.lines();
+            for (i, mark) in MARK.iter().enumerate() {
+                let style = if i == 0 {
+                    Style::default().add_modifier(Modifier::BOLD)
+                } else {
+                    theme::muted()
+                };
+                out.push(Line::from(vec![
+                    Span::styled(*mark, Style::default().fg(theme::accent())),
+                    Span::styled(markdown::truncate_to(said.next().unwrap_or(""), room), style),
+                ]));
+                links.push(Vec::new());
+                body.push(0);
+            }
+        }
         // What the app said. It's a third voice that is neither person nor agent, so it gets its own marker.
         Item::System { text, .. } => {
             let rendered = markdown::render_rich(text, body_width(width));
@@ -2439,6 +2458,18 @@ mod tests {
         assert!(out.len() > 3, "{out:?}");
         assert!(out.iter().all(|l| crate::markdown::display_width(l) <= 40), "{out:?}");
         assert_eq!(out.join(" ").matches("reset").count(), 6, "{out:?}");
+    }
+
+    /// **The banner keeps the mark's spacing** and cuts what is beside it at the edge.
+    #[test]
+    fn the_banner_draws_its_lines_beside_the_mark() {
+        let text = "Zyris-Code v1.0.1\nMain Agent ∙ a@b.c\n~/zyris-code".to_string();
+        let r = rows(&[Item::Banner { seq: -1, text }], 30, &Folds::new(), crate::lang::Lang::En);
+        let out = plain(&r);
+        assert_eq!(out[0], "       ▟▛▄ Zyris-Code v1.0.1", "{out:?}");
+        assert_eq!(out[2], "▗▄▄▟████▘  ~/zyris-code", "{out:?}");
+        assert!(out[3].starts_with("   ▘▘ ▝▝"), "{out:?}");
+        assert!(out.iter().all(|l| crate::markdown::display_width(l) <= 30), "{out:?}");
     }
 
     /// **The counts and the fold marker survive a long action.** They came after it, so an `exec`

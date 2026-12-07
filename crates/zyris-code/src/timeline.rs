@@ -170,6 +170,14 @@ pub enum Item {
         seq: i64,
         text: String,
     },
+    /// The welcome banner put up once the window is attached: one line per row beside the mark.
+    ///
+    /// **Not a `System` row** — that one is read as markdown, which eats the leading spaces the
+    /// mark is drawn with and boxes a code block.
+    Banner {
+        seq: i64,
+        text: String,
+    },
     /// What a run came to, in the agent's own words — the `report_result` call, drawn as a row.
     ///
     /// **A row in the conversation, not a card over the input.** A card took the input's spot and
@@ -194,6 +202,7 @@ impl Item {
             | Item::Error { seq, .. }
             | Item::Subagent { seq, .. }
             | Item::System { seq, .. }
+            | Item::Banner { seq, .. }
             | Item::Report { seq, .. }
             | Item::Question { seq, .. }
             | Item::Pending { seq, .. } => *seq,
@@ -261,6 +270,8 @@ enum Voice {
     /// The user's own words, put up the instant they were submitted. Retired when the server's
     /// copy of the same message arrives.
     Echo,
+    /// The welcome banner (`Item::Banner`).
+    Banner,
 }
 
 /// One thing that was said here rather than by the server.
@@ -287,6 +298,25 @@ impl Timeline {
     /// The app says something. Slash-command results and revert notices land here.
     pub fn say(&mut self, text: impl Into<String>) {
         self.push_said(Voice::App, text.into());
+    }
+
+    /// The welcome banner: `text` is the lines drawn beside the mark, one per `\n`.
+    pub fn banner(&mut self, text: impl Into<String>) {
+        self.push_said(Voice::Banner, text.into());
+    }
+
+    /// A blank timeline for the next conversation, **still carrying the banner** — see `clear`.
+    pub fn fresh(&self) -> Timeline {
+        let mut t = Timeline::new();
+        t.said = self
+            .said
+            .iter()
+            .filter(|s| s.voice == Voice::Banner)
+            .map(|s| Said { after: 0, ..s.clone() })
+            .collect();
+        // Seqs keep counting down, so the banner's never meets a new row's.
+        t.next_said = self.next_said;
+        t
     }
 
     /// The user's own words, on screen the instant they were submitted.
@@ -328,7 +358,9 @@ impl Timeline {
     /// Empties the on-screen conversation. **The server's record stays intact** — `/clear` calls this.
     pub fn clear(&mut self) {
         self.entries.clear();
-        self.said.clear();
+        // **The banner is the window's, not the conversation's** — it stays at the top.
+        self.said.retain(|s| s.voice == Voice::Banner);
+        self.said.iter_mut().for_each(|s| s.after = 0);
         self.live_text.clear();
         self.live_reasoning.clear();
         // The card it was said about is gone with the rest of the conversation.
@@ -676,6 +708,7 @@ impl Timeline {
         let mut said = self.said.iter().peekable();
         let mine = |s: &Said| match s.voice {
             Voice::App => Item::System { seq: s.seq, text: s.text.clone() },
+            Voice::Banner => Item::Banner { seq: s.seq, text: s.text.clone() },
             // **Drawn exactly like the server's copy.** If the echo looked different, the line
             // would change shape under the reader's eyes the moment the server's copy arrived,
             // for no reason they could see.
@@ -942,6 +975,24 @@ mod tests {
                 other => format!("{other:?}"),
             })
             .collect()
+    }
+
+    /// **The banner outlives `/clear` and a new conversation**, and stays first.
+    #[test]
+    fn the_banner_outlives_a_clear_and_a_new_conversation() {
+        let mut t = Timeline::new();
+        t.banner("Zyris-Code v1");
+        t.upsert(e(1, EntryKind::User("시작".into())));
+        t.say("hello");
+        t.clear();
+        assert!(matches!(t.items(), [Item::Banner { .. }]), "{:?}", texts(&mut t));
+        let mut t = t.fresh();
+        t.upsert(e(1, EntryKind::User("다음".into())));
+        t.say("next");
+        let items = t.items().to_vec();
+        assert!(matches!(items[0], Item::Banner { .. }), "{items:?}");
+        assert_eq!(items.len(), 3, "{items:?}");
+        assert!(items[1..].iter().all(|i| i.seq() != items[0].seq()), "{items:?}");
     }
 
     /// **A message moved to where the turn took it leaves its old place.** The server re-sequences a
