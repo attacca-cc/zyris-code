@@ -5570,7 +5570,22 @@ async fn run_inner(
     // them. So what to say here is not "these are missing" but **what to do about it.**
     // **Do not wait forever on a dead connection.** If `me()` passes the deadline we treat
     // the server as dead and skip the credential check — the screen has to come up anyway.
-    if let Ok(me) = crate::conn::within(&api, api.me()).await {
+    let me = crate::conn::within(&api, api.me()).await.ok();
+    // The welcome banner: version, who is signed in, and where. What `me()` lacks is left out.
+    let mut who = vec![crate::conn::agent_name()];
+    if let Some(me) = &me {
+        if !me.email.is_empty() {
+            who.push(me.email.clone());
+        }
+    }
+    let cwd = std::env::current_dir().unwrap_or_default();
+    state.timeline.banner(format!(
+        "Zyris-Code v{}\n{}\n{}",
+        env!("CARGO_PKG_VERSION"),
+        who.join(" ∙ "),
+        crate::repo::path_text(&cwd, state.home.as_deref()),
+    ));
+    if let Some(me) = me {
         // Look at everything we request. This used to look at only three, so when
         // `agents:read` or `projects:read` was missing the list was just empty and nothing
         // was said.
@@ -6798,7 +6813,7 @@ fn clear_conversation(state: &mut State) {
     // sitting on the line that is supposed to say what is happening here, reads as this thread
     // failing.
     state.clear_status();
-    state.timeline = Timeline::new();
+    state.timeline = state.timeline.fresh();
     state.todos = crate::todos::Todos::new();
     state.folds = Folds::new();
     // What the run that was on screen was thinking belongs to it; the conversation arriving has

@@ -424,7 +424,7 @@ fn tail_to(s: &str, limit: usize) -> String {
 ///
 /// **Not under home is shown as it is** — `/etc/nginx` cut down to a name would say less than
 /// the path does.
-fn path_text(cwd: &Path, home: Option<&Path>) -> String {
+pub(crate) fn path_text(cwd: &Path, home: Option<&Path>) -> String {
     let full = cwd.display().to_string();
     let Some(home) = home.map(|h| h.display().to_string()).filter(|h| !h.is_empty()) else {
         return full;
